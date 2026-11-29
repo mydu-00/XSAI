@@ -108,6 +108,12 @@ class CtrlBlockImp(
   io.evuPreflightBusy := rob.io.evuPreflightBusy
   io.evuPreflightReasons := rob.io.evuPreflightReasons
   io.evuRetired := rob.io.evuRetired
+  io.evuMreleaseDrainRequest.foreach { request =>
+    request.valid := rob.io.evuMreleaseDrainRequest.get.valid
+    request.bits := rob.io.evuMreleaseDrainRequest.get.bits
+    rob.io.evuMreleaseDrainRequest.get.ready := request.ready
+    rob.io.evuMreleaseDrainDone.get := io.evuMreleaseDrainDone.get
+  }
   rob.io.evuConfigPublished := io.evuConfigPublished
   io.evuStatus := rob.io.evuStatus
   private val memCtrl = Module(new MemCtrl(params))
@@ -983,6 +989,8 @@ class CtrlBlockIO()(implicit p: Parameters, params: BackendParams) extends XSBun
   val evuLoadReserve = Output(Valid(new RobPtr))
   val evuPreflightReasons = Output(new xiangshan.evu.EvuPreflightReasons)
   val evuRetired = Output(Valid(new xiangshan.evu.EvuRetiredCommand(p(ExternalVectorKey), (new RobPtr).getWidth)))
+  val evuMreleaseDrainRequest = Option.when(p(ExternalVectorKey).enable)(Decoupled(UInt((new RobPtr).getWidth.W)))
+  val evuMreleaseDrainDone = Option.when(p(ExternalVectorKey).enable)(Input(Valid(UInt((new RobPtr).getWidth.W))))
   val evuConfigPublished = Input(Valid(UInt((new RobPtr).getWidth.W)))
   val evuStatus = Output(Valid(new EvuCompletion(p(ExternalVectorKey))))
   val fromMem = new Bundle {

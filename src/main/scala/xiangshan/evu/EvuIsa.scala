@@ -154,7 +154,7 @@ object EvuIsa {
     val rawOp = instr(31, 25)
     val op = canonical(rawOp)
     val memory = op === load || op === store
-    val control = op === setvli || op === setvl || op === fence
+    val control = op === setvli || op === setvl
     val widening = op === wadd || op === wsub || op === wmul
     val reduction = Seq(reduceSum, reduceMax, reduceMin, reduceAnd, reduceOr,
       reduceXor, freduceSum, freduceMin, freduceMax).map(op === _).reduce(_ || _)
@@ -224,10 +224,7 @@ object EvuIsa {
   val load  = 0x10.U(7.W)
   val loadForms = Seq(load, loadE0)
   val store = 0x11.U(7.W)
-  // Control operations do not access the EVU VRF. They provide explicit
-  // program-visible completion points for a future scalar ROB bridge.
-  // 0x18 (Launch), 0x50 and 0x5e (direct quantization) remain reserved.
-  val fence  = 0x1a.U(7.W)
+  // 0x18 (Launch), 0x1a, 0x50 and 0x5e remain reserved.
   // ABI 2: rd returns VL, rs1 supplies AVL. SETVLI type is funct3:rs2;
   // SETVL uses funct3=7 and the scalar value of rs2. No old aux encoding.
   val setvli = 0x45.U(7.W)
@@ -322,7 +319,6 @@ class EvuDispatchAdapter(p: EvuParams) extends Module {
     EvuIsa.freduceMax -> EvuOpcode.FReduceMax,
     EvuIsa.load   -> EvuOpcode.Load,
     EvuIsa.store  -> EvuOpcode.Store,
-    EvuIsa.fence  -> EvuOpcode.Fence,
     EvuIsa.setvli -> EvuOpcode.SetVli,
     EvuIsa.setvl -> EvuOpcode.SetVl,
     EvuIsa.gather -> EvuOpcode.Gather,
@@ -330,8 +326,7 @@ class EvuDispatchAdapter(p: EvuParams) extends Module {
     EvuIsa.gatherImm -> EvuOpcode.GatherImm
   ) ++ (EvuRvvMath.operations ++ EvuLowPrecision.operations ++ Seq(EvuBlock.Amax, EvuBlock.Pack)).map(op => op(6, 0) -> op))
   val supportedSew = EvuIsa.supportsElementWidth(opcode, EvuIsa.sew(instr))
-  val controlOp = opcode === EvuOpcode.Fence ||
-    opcode === EvuOpcode.SetVli || opcode === EvuOpcode.SetVl
+  val controlOp = opcode === EvuOpcode.SetVli || opcode === EvuOpcode.SetVl
   val legal = EvuIsa.isCustom(instr) && opcode =/= EvuOpcode.Invalid && (supportedSew || controlOp) &&
     (f7 =/= EvuIsa.setvl || instr(14, 12) === 7.U) &&
     (!EvuIsa.isScalarForm(rawF7) || (p.scalarInstructions.B && EvuIsa.sew(instr) === 2.U)) &&

@@ -696,29 +696,42 @@ class BackendInlinedImp(override val wrapper: BackendInlined)(implicit p: Parame
   io.evuDrain.foreach { drain =>
     val certified = RegInit(false.B)
     val outstanding = RegInit(false.B)
-    val fenceCertificate = RegInit(false.B)
-    drain.request.valid := csrio.evu.wantDrain && !certified && !outstanding && !ctrlBlock.io.evuBusy
+    val drainForMrelease = RegInit(false.B)
+    val mreleaseOwner = RegInit(0.U((new RobPtr).getWidth.W))
+    val mrelease = ctrlBlock.io.evuMreleaseDrainRequest.get
+    val csrRequest = csrio.evu.wantDrain && !certified && !outstanding && !ctrlBlock.io.evuBusy
+    // AMU has already qualified this request against older EVU entries and
+    // their status. Do not use the global busy bit here: it also includes
+    // younger commands queued behind this release, which cannot reach the EVU
+    // until the release is issued and would otherwise deadlock the drain.
+    val mreleaseRequest = mrelease.valid && !outstanding && !csrRequest
+    drain.request.valid := csrRequest || mreleaseRequest
     drain.request.bits := true.B
     drain.response.ready := outstanding
-    when(drain.request.fire) { outstanding := true.B }
+    mrelease.ready := drain.request.ready && mreleaseRequest
+    ctrlBlock.io.evuMreleaseDrainDone.get.valid := false.B
+    ctrlBlock.io.evuMreleaseDrainDone.get.bits := 0.U
+    when(drain.request.fire) {
+      outstanding := true.B
+      drainForMrelease := mreleaseRequest
+      when(mreleaseRequest) { mreleaseOwner := mrelease.bits }
+    }
     when(drain.response.fire) {
       outstanding := false.B
-      certified := true.B
-    }
-    when(csrio.evu.completed.valid && csrio.evu.completed.bits.opcode === xiangshan.evu.EvuOpcode.Fence) {
-      fenceCertificate := true.B
-    }
-    when(fenceCertificate && !ctrlBlock.io.evuBusy) {
-      certified := true.B
-      fenceCertificate := false.B
+      when(drainForMrelease) {
+        ctrlBlock.io.evuMreleaseDrainDone.get.valid := true.B
+        ctrlBlock.io.evuMreleaseDrainDone.get.bits := mreleaseOwner
+      }.otherwise {
+        certified := true.B
+      }
+      drainForMrelease := false.B
     }
     when(ctrlBlock.io.evuBusy) { certified := false.B }
     when(ctrlBlock.io.evuRetired.valid) {
       certified := false.B
-      fenceCertificate := false.B
     }
     csrio.evu.drained := certified && !ctrlBlock.io.evuBusy
-    csrio.evu.drainResult.valid := drain.response.fire
+    csrio.evu.drainResult.valid := drain.response.fire && !drainForMrelease
     csrio.evu.drainResult.bits := drain.response.bits
   }
 

@@ -147,10 +147,13 @@ static inline uint32_t xv_setvl(uint64_t avl, uint64_t vtype) {
   _Static_assert((shift) >= 0 && (shift) < 32, "shift must fit uimm5"); \
   XV_BINARY(0x6e, vd, shift, vs, sew); \
 } while (0)
-/* 0x18, 0x19, 0x50 and 0x5e are retired and must trap, including with VL=0.
- * FENCE waits for all older EVU
- * work and the final physical write Ack. Each command publishes its own flags. */
-#define XV_FENCE() \
-  __asm__ volatile (".insn r 0x0b, 0, 0x1a, x0, x0, x0" ::: "memory")
+/* Software allocation: GEMM uses sync0; only the EVU runtime owns sync1.
+ * Calls on a hart must not interrupt another evu_sync() on that hart. */
+#define EVU_SYNC_TOKEN 1
+#ifdef __cplusplus
+extern "C"
+#endif
+void evu_sync(void);
+#define EVU_SYNC() evu_sync()
 
 #endif

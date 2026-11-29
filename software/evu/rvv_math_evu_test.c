@@ -20,7 +20,7 @@ static uint32_t float_bits(float value) {
 }
 
 static void synchronize(void) {
-  XV_FENCE();
+  EVU_SYNC();
   __asm__ volatile ("fence rw, rw" ::: "memory");
 }
 

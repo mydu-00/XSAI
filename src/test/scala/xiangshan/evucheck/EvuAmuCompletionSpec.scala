@@ -14,7 +14,7 @@ import xiangshan.backend.fu.matrix.Bundles.AmuCtrlIO
 import xiangshan.backend.rob.AmuCtrlBuffer
 import xiangshan.evu.{EvuCompletion, EvuCoreCommand, EvuExecutionResult, EvuIsa, EvuPageMap}
 
-class EvuAmuCompletionHarness(implicit p: Parameters) extends Module {
+class EvuAmuCompletionHarness(mreleaseMode: Boolean = false)(implicit p: Parameters) extends Module {
   private implicit val backend: BackendParams = p(XSCoreParamsKey).backendParams
   backend.allSchdParams.foreach(_.bindBackendParam(backend))
   backend.allIssueParams.foreach(_.bindBackendParam(backend))
@@ -42,8 +42,10 @@ class EvuAmuCompletionHarness(implicit p: Parameters) extends Module {
       val instr = UInt(32.W)
       val pageMap = new EvuPageMap(ep)
       val matrix = Bool()
+      val op = UInt(2.W)
       val matrixData = UInt(150.W)
     }))
+    val releaseDrainAccepted = Output(Bool())
     val completion = Flipped(Decoupled(new EvuExecutionResult(ep)))
     val status = Output(Valid(new EvuCompletion(ep)))
     val redirect = Input(Bool())
@@ -54,6 +56,13 @@ class EvuAmuCompletionHarness(implicit p: Parameters) extends Module {
   val amu = Module(new AmuCtrlBuffer)
   amu.io.dispatchEvuMaps.foreach(_ := 0.U) // This harness drives ROB enqueue directly.
   amu.io.configPublished := io.publication
+  val releaseDrain = amu.io.evuMreleaseDrainRequest.get
+  releaseDrain.ready := true.B
+  io.releaseDrainAccepted := releaseDrain.fire
+  val releaseDrainDone = RegNext(releaseDrain.fire, false.B)
+  val releaseDrainOwner = RegEnable(releaseDrain.bits, releaseDrain.fire)
+  amu.io.evuMreleaseDrainDone.get.valid := releaseDrainDone
+  amu.io.evuMreleaseDrainDone.get.bits := releaseDrainOwner
   io.retiredTag := amu.io.evuRetired.bits.robTag
   io.unresolved := amu.io.evuPreflightReasons.unpublishedControl
   amu.io.enq := 0.U.asTypeOf(amu.io.enq)
@@ -74,6 +83,8 @@ class EvuAmuCompletionHarness(implicit p: Parameters) extends Module {
   val wb = amu.io.wb.find(_.bits.amuCtrl.nonEmpty).get
   wb.valid := io.writeback
   wb.bits.robIdx.value := io.index
+  wb.bits.amuCtrl.get.op := Mux(io.matrix,
+    (if (mreleaseMode) AmuCtrlIO.releaseOp() else AmuCtrlIO.mmaOp()), AmuCtrlIO.arithOp())
   wb.bits.amuCtrl.get.evu := !io.matrix
   wb.bits.amuCtrl.get.data := Mux(io.matrix, io.matrixData, command.asUInt)
   amu.io.deqCommit := 0.U.asTypeOf(amu.io.deqCommit)
@@ -95,6 +106,7 @@ class EvuAmuCompletionHarness(implicit p: Parameters) extends Module {
   io.issued.bits.instr := issued.instr
   io.issued.bits.pageMap := issued.pageMap
   io.issued.bits.matrix := !issue.io.out.bits.evu
+  io.issued.bits.op := issue.io.out.bits.op
   io.issued.bits.matrixData := issue.io.out.bits.data(149, 0)
   amu.io.evuCompletion.get <> io.completion
   io.status := amu.io.evuStatus.get
@@ -282,7 +294,7 @@ class EvuAmuCompletionSpec extends AnyFlatSpec with ChiselScalatestTester with M
     }
   }
 
-  it should "resume after a fence when retirement has passed scalar entries" in {
+  it should "resume after retirement has passed scalar entries" in {
     val (base, _, _) = ArgParser.parse(Array("--config", "DefaultExternalVectorMatrixConfig",
       "--disable-perf", "--disable-alwaysdb"))
     implicit val p: Parameters = base.alterPartial {
@@ -393,8 +405,104 @@ class EvuAmuCompletionSpec extends AnyFlatSpec with ChiselScalatestTester with M
     }
   }
 
+  it should "drain only work older than mrelease and then resume younger EVU issues" in {
+    val (base, _, _) = ArgParser.parse(Array("--config", "DefaultExternalVectorMatrixConfig",
+      "--disable-perf", "--disable-alwaysdb"))
+    implicit val p: Parameters = base.alterPartial {
+      case XSCoreParamsKey => base(XSTileKey).head.copy(RobSize = 32)
+    }
+    test(new EvuAmuCompletionHarness(mreleaseMode = true))
+      .withAnnotations(Seq(TreadleBackendAnnotation)) { dut =>
+        val i = dut.io
+        i.index.poke(0.U)
+        i.enqueue.poke(false.B)
+        i.writeback.poke(false.B)
+        i.commit.poke(false.B)
+        i.commitNext.poke(false.B)
+        i.needAmu.poke(true.B)
+        i.pc.poke(0x80004000L.U)
+        i.instr.poke(((BigInt(0x32) << 25) | 0x0b).U)
+        i.base.poke(0.U)
+        i.matrix.poke(false.B)
+        i.matrixData.poke(0.U)
+        i.issueReady.poke(true.B)
+        i.redirect.poke(false.B)
+        i.publication.valid.poke(false.B)
+        i.completion.valid.poke(false.B)
+        def clear(x: Data): Unit = x match {
+          case b: Bool => b.poke(false.B)
+          case u: UInt => u.poke(0.U)
+          case v: Vec[_] => v.foreach(clear)
+          case b: Bundle => b.elements.values.foreach(clear)
+        }
+        clear(i.completion.bits)
+        clear(i.pageMap)
+
+        def enqueue(index: Int, matrix: Boolean, instr: BigInt): Unit = {
+          i.index.poke(index.U)
+          i.matrix.poke(matrix.B)
+          i.instr.poke(instr.U)
+          i.enqueue.poke(true.B)
+          dut.clock.step()
+          i.enqueue.poke(false.B)
+          i.writeback.poke(true.B)
+          dut.clock.step()
+          i.writeback.poke(false.B)
+          i.commit.poke(true.B)
+          dut.clock.step()
+          i.commit.poke(false.B)
+        }
+
+        enqueue(0, matrix = false, (BigInt(0x32) << 25) | 0x0b)
+        i.issued.valid.expect(true.B)
+        i.issued.bits.matrix.expect(false.B)
+        dut.clock.step()
+        enqueue(1, matrix = true, 0)
+        enqueue(2, matrix = false, (BigInt(0x32) << 25) | 0x0b)
+        i.issued.valid.expect(false.B)
+        i.releaseDrainAccepted.expect(false.B)
+
+        val c = i.completion.bits
+        c.opcode.poke(0x32.U)
+        c.exception.poke(false.B)
+        c.fflags.poke(0.U)
+        c.vxsat.poke(false.B)
+        c.cause.poke(0.U)
+        c.tvalValid.poke(false.B)
+        c.tval.poke(0.U)
+        c.jobId.poke(0.U)
+        c.epoch.poke(0.U)
+        i.completion.valid.poke(true.B)
+        i.completion.ready.expect(true.B)
+        dut.clock.step()
+        i.completion.valid.poke(false.B)
+
+        var drainAccepted = false
+        var sawRelease = false
+        var sawYoungerEvu = false
+        for (_ <- 0 until 30) {
+          if (i.releaseDrainAccepted.peek().litToBoolean) drainAccepted = true
+          if (i.issued.valid.peek().litToBoolean) {
+            if (i.issued.bits.matrix.peek().litToBoolean) {
+              i.issued.bits.op.expect(AmuCtrlIO.releaseOp())
+              drainAccepted shouldBe true
+              sawRelease shouldBe false
+              sawRelease = true
+            } else if (sawRelease) {
+              sawYoungerEvu shouldBe false
+              sawYoungerEvu = true
+            }
+          }
+          dut.clock.step()
+        }
+        drainAccepted shouldBe true
+        sawRelease shouldBe true
+        sawYoungerEvu shouldBe true
+      }
+  }
+
   for (lookahead <- Seq(false, true)) {
-    it should s"consume arithmetic and fence completions once with lookahead=$lookahead" in {
+    it should s"consume arithmetic and configuration completions once with lookahead=$lookahead" in {
       val (base, _, _) = ArgParser.parse(Array("--config", "DefaultExternalVectorMatrixConfig",
         "--disable-perf", "--disable-alwaysdb"))
       implicit val p: Parameters = base.alterPartial {
@@ -403,9 +511,9 @@ class EvuAmuCompletionSpec extends AnyFlatSpec with ChiselScalatestTester with M
       }
       test(new EvuAmuCompletionHarness).withAnnotations(Seq(TreadleBackendAnnotation)) { dut =>
         val arithmeticPc = BigInt("80001100", 16)
-        val fencePc = BigInt("8000113a", 16)
+        val configPc = BigInt("8000113a", 16)
         val arithmeticInstr = BigInt("6855a68b", 16)
-        val fenceInstr = BigInt("3400000b", 16)
+        val configInstr = BigInt("8a00000b", 16)
         val faultAddress = BigInt("ffffffff81234008", 16)
         def completion(opcode: Int, flags: Int, fault: Boolean = false): Unit = {
           val c = dut.io.completion.bits
@@ -416,7 +524,7 @@ class EvuAmuCompletionSpec extends AnyFlatSpec with ChiselScalatestTester with M
           c.exception.poke(fault.B)
           c.fflags.poke(flags.U)
           c.vxsat.poke(false.B)
-          c.dirtyVs.poke((opcode == 0x34 && !fault).B)
+          c.dirtyVs.poke((Seq(0x34, 0x45, 0x46).contains(opcode) && !fault).B)
           c.cause.poke((if (fault) 6 else 0).U)
           c.jobId.poke((if (opcode == 0x34) 0 else 1).U)
           c.epoch.poke(0.U)
@@ -468,7 +576,7 @@ class EvuAmuCompletionSpec extends AnyFlatSpec with ChiselScalatestTester with M
           reset()
           prepare(0, arithmeticPc, arithmeticInstr)
           if (scalarGap) prepare(1, 0, 0, needAmu = false)
-          prepare(if (scalarGap) 2 else 1, fencePc, fenceInstr)
+          prepare(if (scalarGap) 2 else 1, configPc, configInstr)
           completion(0x34, 1, fault)
           // An offered completion cannot bypass command acceptance.
           dut.io.completion.valid.poke(true.B)
@@ -477,7 +585,7 @@ class EvuAmuCompletionSpec extends AnyFlatSpec with ChiselScalatestTester with M
           dut.io.status.valid.expect(false.B)
           dut.io.completion.valid.poke(false.B)
           dut.io.issueReady.poke(true.B)
-          for ((pc, instr) <- Seq((arithmeticPc, arithmeticInstr), (fencePc, fenceInstr))) {
+          for ((pc, instr) <- Seq((arithmeticPc, arithmeticInstr), (configPc, configInstr))) {
             dut.io.issued.valid.expect(true.B)
             dut.io.issued.bits.pc.expect(pc.U)
             dut.io.issued.bits.instr.expect(instr.U)
@@ -488,8 +596,8 @@ class EvuAmuCompletionSpec extends AnyFlatSpec with ChiselScalatestTester with M
           dut.io.completion.valid.poke(true.B)
           dut.clock.step() // Arithmetic completes before its AMU entry is dequeued.
           expectStatus(arithmeticPc, 0x34, 1, fault)
-          // Keep valid asserted: FENCE is ready immediately behind arithmetic.
-          completion(0x1a, 0)
+          // Keep valid asserted: the configuration completion follows arithmetic.
+          completion(0x45, 0)
           if (!lookahead) {
             dut.io.completion.ready.expect(false.B)
             dut.clock.step()
@@ -497,7 +605,7 @@ class EvuAmuCompletionSpec extends AnyFlatSpec with ChiselScalatestTester with M
           }
           dut.io.completion.ready.expect(true.B)
           dut.clock.step()
-          expectStatus(fencePc, 0x1a, 0)
+          expectStatus(configPc, 0x45, 0)
           dut.io.completion.valid.poke(false.B)
           dut.io.completion.ready.expect(false.B)
           dut.clock.step()
@@ -531,7 +639,7 @@ class EvuAmuCompletionSpec extends AnyFlatSpec with ChiselScalatestTester with M
         dut.io.preflightBusy.expect(false.B)
         // A completed ordinary instruction still blocks preflight while its
         // status propagates; only control blocks ordinary memory preflight.
-        for (f7 <- Seq(1, 0x10, 0x11, 0x1a, 0x45, 0x46)) {
+        for (f7 <- Seq(1, 0x10, 0x11, 0x45, 0x46)) {
           reset()
           prepare(0, arithmeticPc, (BigInt(f7) << 25) | 0xb)
           dut.io.busy.expect(true.B)

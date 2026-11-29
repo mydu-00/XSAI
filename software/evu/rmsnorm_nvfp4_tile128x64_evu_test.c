@@ -70,7 +70,7 @@ static inline uint64_t read_instret(void) {
 #endif
 
 static void synchronize(void) {
-  XV_FENCE();
+  EVU_SYNC();
   __asm__ volatile ("fence rw, rw" ::: "memory");
   ++fence_count;
 }

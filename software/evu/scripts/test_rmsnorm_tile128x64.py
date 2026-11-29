@@ -101,7 +101,7 @@ class Tile128x64Test(unittest.TestCase):
                                     cwd=fused.SOFTWARE, input=makefile, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             config = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
-            self.assertEqual(config['source'], SOURCE.name)
+            self.assertEqual(config['source'].split(), [SOURCE.name, 'evu_sync.c'])
             self.assertIn('-fno-fast-math', config['flags'])
             self.assertIn('-ffp-contract=off', config['flags'])
             self.assertIn('-fno-tree-vectorize', config['flags'])
@@ -175,7 +175,7 @@ class Tile128x64Test(unittest.TestCase):
                 self.assertEqual(len(machine.written['packed']), 4096)
                 self.assertEqual(len(machine.written['scales']), 512)
                 counts = Counter(event[0] for event in events)
-                self.assertEqual(len(events) + 1, 7003)  # Include the final EVU FENCE.
+                self.assertEqual(len(events) + 1, 7003)  # Include the final EVU_SYNC.
                 self.assertEqual(counts['XV_LOAD'], 129)
                 self.assertEqual(counts['XV_FREDUCE_SUM'], 128)
                 self.assertEqual(counts['XV_FREDUCE_MAX'], 512)

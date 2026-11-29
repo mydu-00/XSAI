@@ -10,13 +10,12 @@ import xiangshan.evu._
 class EvuControlSequencerSpec extends AnyFlatSpec with ChiselScalatestTester with Matchers {
   behavior of "EVU control sequencer"
 
-  it should "complete configuration, but fence only after the backend drains" in {
+  it should "complete configuration commands without a vector fence opcode" in {
     val ep = EvuParams(enable = true, vlenBits = 512, dlenBits = 64, mlenBits = 64, lanes = 1)
     test(new EvuControlSequencer(ep)).withAnnotations(Seq(TreadleBackendAnnotation)) { dut =>
       dut.io.flush.poke(false.B)
       dut.io.command.valid.poke(false.B)
       dut.io.completion.ready.poke(true.B)
-      dut.io.backendBusy.poke(true.B)
 
       val cmd = dut.io.command.bits
       cmd.sew.poke(0.U)
@@ -64,11 +63,6 @@ class EvuControlSequencerSpec extends AnyFlatSpec with ChiselScalatestTester wit
         dut.clock.step()
       }
 
-      issue(EvuOpcode.Fence, id = 4)
-      dut.clock.step(5)
-      dut.io.completion.valid.expect(false.B)
-      dut.io.backendBusy.poke(false.B)
-      complete(EvuOpcode.Fence)
       issue(EvuOpcode.SetVli, id = 5)
       complete(EvuOpcode.SetVli)
       issue(EvuOpcode.SetVl, id = 6)

@@ -35,6 +35,8 @@ class EvuCompletionStatusHarness(implicit p: Parameters) extends Module {
   val amu = Module(new AmuCtrlBuffer)
   amu.io.dispatchEvuMaps.foreach(_ := 0.U)
   amu.io.configPublished := 0.U.asTypeOf(amu.io.configPublished)
+  amu.io.evuMreleaseDrainRequest.foreach(_.ready := false.B)
+  amu.io.evuMreleaseDrainDone.foreach(_ := 0.U.asTypeOf(amu.io.evuMreleaseDrainDone.get))
   amu.io.enq := 0.U.asTypeOf(amu.io.enq)
   amu.io.enq(0).valid := io.enqueue
   amu.io.enq(0).reqValid := io.enqueue
@@ -90,7 +92,6 @@ class EvuCompletionStatusSpec extends AnyFlatSpec with ChiselScalatestTester wit
         (0x45, true, false, false), // SETVLI
         (0x46, true, false, false), // SETVL
         (0x11, false, false, false), // STORE
-        (0x1a, false, false, false), // FENCE
         (0x10, false, false, false), // zero-length LOAD
         (0x10, true, true, false), // failed LOAD
         (0x10, true, false, true) // redirected completion

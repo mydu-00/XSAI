@@ -113,7 +113,7 @@ static inline int xv_context_save(xv_context *ctx) {
   XV_STORE(29, ctx->vr[29], 0);
   XV_STORE(30, ctx->vr[30], 0);
   XV_STORE(31, ctx->vr[31], 0);
-  XV_FENCE();
+  EVU_SYNC();
   ctx->status = XV_CSR_READ(XV_EVSTATUS);
   if (ctx->status & 2) {
     ctx->cause = XV_CSR_READ(XV_EVCAUSE);
@@ -168,7 +168,7 @@ static inline int xv_context_restore(const xv_context *ctx) {
   XV_LOAD(29, ctx->vr[29], 0);
   XV_LOAD(30, ctx->vr[30], 0);
   XV_LOAD(31, ctx->vr[31], 0);
-  XV_FENCE();
+  EVU_SYNC();
   if (XV_CSR_READ(XV_EVSTATUS) & 2) return -2;
   xv_restore_config(ctx->cfg);
   XV_CSR_WRITE(XV_EFFLAGS, ctx->fflags);

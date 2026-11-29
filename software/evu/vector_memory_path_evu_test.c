@@ -126,7 +126,7 @@ static void mp_backend_snapshot(unsigned id) {
 }
 
 static inline void mp_backend_finish(unsigned id) {
-  (void)id; /* XV_FENCE in the shared timer drains all EVU arithmetic too. */
+  (void)id; /* EVU_SYNC in the shared timer drains all EVU arithmetic too. */
 }
 
 static int mp_backend_mem_commands(unsigned id) {

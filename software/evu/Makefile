@@ -5,7 +5,10 @@ NAME ?= vector_add_evu_test
 # Keep SRCS as a makefile variable rather than a command-line variable.  A
 # command-line SRCS is inherited by the recursive AM_HOME build and would make
 # the AM support library try to compile this application source as its own.
-SRCS := $(NAME).c
+SRCS := $(NAME).c evu_sync.c
+ifeq ($(NAME),sync_isolation_evu_test)
+SRCS += tests/evu_sync_peer.c
+endif
 INC_DIR += $(CURDIR)/include
 # Separate each application's objects from older shared build/am-build files.
 DST_DIR := $(CURDIR)/build/obj/$(NAME)
@@ -121,7 +124,7 @@ BINARY := $(CURDIR)/build/$(NAME)-$(RN_TILE_VARIANT)-$(ARCH)
 endif
 endif
 
-ifneq ($(filter $(NAME),vector_memory_path_evu_test vector_add_evu_test online_softmax_evu_test csr_context_evu_test virtual_memory_evu_test rmsnorm_nvfp4_evu_test rmsnorm_nvfp4_fused_evu_test rmsnorm_nvfp4_tile128x64_evu_test rmsnorm_nvfp4_tile128x64_perf_evu_test rvv_math_evu_test low_precision_evu_test),)
+ifneq ($(filter $(NAME),sync_isolation_evu_test vector_memory_path_evu_test vector_add_evu_test online_softmax_evu_test csr_context_evu_test virtual_memory_evu_test rmsnorm_nvfp4_evu_test rmsnorm_nvfp4_fused_evu_test rmsnorm_nvfp4_tile128x64_evu_test rmsnorm_nvfp4_tile128x64_perf_evu_test rvv_math_evu_test low_precision_evu_test),)
 CFLAGS += -fno-tree-vectorize -fno-tree-slp-vectorize
 endif
 

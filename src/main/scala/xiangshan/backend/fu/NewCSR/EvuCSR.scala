@@ -61,7 +61,7 @@ class EvuCSR(p: EvuParams, tagWidth: Int) extends Module {
       assert(cmd.config.valid && cmd.config.configured, "Missing retired EVU configuration")
       val next = configure(cmd.base, cmd.config.vtype, true.B, cmd.config.vill)
       writesLegalSetvli := f7 === EvuIsa.setvli && !next.vill
-    }.elsewhen(f7 =/= EvuIsa.store && f7 =/= EvuIsa.fence) {
+    }.elsewhen(f7 =/= EvuIsa.store) {
       // Conservative dirty tracking also covers operations that later fail.
       dirty()
     }

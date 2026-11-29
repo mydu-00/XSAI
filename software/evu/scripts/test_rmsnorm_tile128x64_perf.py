@@ -260,7 +260,7 @@ class Tile128x64PerfTest(unittest.TestCase):
                 self.assertEqual(counts['XV_BLOCK_AMAX'], 128)
                 self.assertEqual(counts['XV_FABS'], 0)
                 self.assertEqual(counts['XV_FREDUCE_MAX'], 0)
-                self.assertEqual(len(events) + 1, 2159)  # Include the final EVU FENCE.
+                self.assertEqual(len(events) + 1, 2159)  # Include the final EVU_SYNC.
                 self.assertEqual(counts['xv_setvli'], 81)
                 self.assertEqual(counts['XV_CVT_MXFP4_F32'], 0)
                 self.assertEqual(counts['XV_LOAD'], 136)
@@ -283,7 +283,7 @@ class Tile128x64PerfTest(unittest.TestCase):
                                     cwd=fused.SOFTWARE, input=makefile, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             config = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
-            self.assertEqual(config['source'], SOURCE.name)
+            self.assertEqual(config['source'].split(), [SOURCE.name, 'evu_sync.c'])
             for flag in ('-fno-fast-math', '-ffp-contract=off', '-fno-tree-vectorize'):
                 self.assertIn(flag, config['flags'])
             self.assertIn(SOURCE.stem, config['objects'])

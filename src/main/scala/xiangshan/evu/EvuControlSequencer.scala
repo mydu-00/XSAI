@@ -47,8 +47,7 @@ object EvuOpcode {
   val FReduceMax = 0x44.U(8.W)
   val Load    = 0x10.U(8.W)
   val Store   = 0x11.U(8.W)
-  // 0x18 (Launch) is retired; it must not acquire a control context.
-  val Fence   = 0x1a.U(8.W)
+  // 0x18 (Launch) is retired; 0x1a remains reserved.
   val SetVli  = 0x45.U(8.W)
   val SetVl   = 0x46.U(8.W)
   val Gather  = 0x47.U(8.W)
@@ -116,15 +115,10 @@ class EvuControlSequencerIO(p: EvuParams) extends Bundle {
   val completion = Decoupled(new EvuCompletion(p))
   val flush      = Input(Bool())
   val busy       = Output(Bool())
-  val blockYounger = Output(Bool())
-  val backendBusy = Input(Bool())
 }
 
 /**
-  * Serialized control sequencer for Fence and VL/VTYPE updates.
-  *
-  * All vector arithmetic and memory traffic run through the Saturn subsystem.
-  * FENCE waits for the vector backend and physical memory transactions.
+  * Serialized control sequencer for VL/VTYPE updates.
   * Arithmetic flags and faults are published by their owning commands.
   */
 class EvuControlSequencer(p: EvuParams) extends Module {
@@ -133,17 +127,10 @@ class EvuControlSequencer(p: EvuParams) extends Module {
   private val active = RegInit(false.B)
   private val cmdReg = Reg(new EvuCommand(p))
 
-  private def isControl(cmd: EvuCommand): Bool = cmd.opcode === EvuOpcode.Fence ||
-    cmd.opcode === EvuOpcode.SetVli || cmd.opcode === EvuOpcode.SetVl
-
-  private val fenceDone = cmdReg.opcode === EvuOpcode.Fence && !io.backendBusy
   private val immediateDone = cmdReg.opcode === EvuOpcode.SetVli || cmdReg.opcode === EvuOpcode.SetVl
-  private val completionDone = active && isControl(cmdReg) && (immediateDone || fenceDone)
+  private val completionDone = active && immediateDone
 
   io.command.ready := !active && !io.flush
-  // Unlike busy, this is registered-state-only: Top may use it to gate the
-  // shared input without forming a command.valid -> busy combinational loop.
-  io.blockYounger := active && cmdReg.opcode === EvuOpcode.Fence
   when(io.command.fire) {
     cmdReg := io.command.bits
     active := true.B

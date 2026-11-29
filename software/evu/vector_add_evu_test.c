@@ -96,7 +96,7 @@ static int check_results(unsigned sew, unsigned round)
   XV_STORE(1, &outputs[2].data, sew); \
   XV_BINARY(1, 17, 31, 17, sew); \
   XV_STORE(17, &outputs[3].data, sew); \
-  XV_FENCE(); \
+  EVU_SYNC(); \
   __asm__ volatile ("fence rw, rw" ::: "memory"); \
 } while (0)
 

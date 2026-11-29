@@ -19,7 +19,7 @@ static const uint8_t e2m1[8] = {0, 0, 2, 2, 4, 6, 7, 10};
 static const uint8_t half_e2m1[8] = {0, 0, 1, 1, 2, 4, 5, 9};
 
 static void drain(void) {
-  XV_FENCE();
+  EVU_SYNC();
   __asm__ volatile ("fence rw, rw" ::: "memory");
 }
 

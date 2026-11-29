@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract formal online-softmax results and counter deltas from FENCE snapshots."""
+"""Extract formal online-softmax results and counter deltas from drain snapshots."""
 
 import argparse
 import re
@@ -52,25 +52,25 @@ def counter_delta(start, end, key):
     return value
 
 
-def summarize_run(header, fences, results):
+def summarize_run(header, drains, results):
     warmup, diagnostic = int(header["w"]), int(header["diag"])
     per_case = 2 + 2 * warmup + 3 * diagnostic
-    ids = sorted(fences)
+    ids = sorted(drains)
     expected = per_case * len(results)
     if not results or len(ids) != expected or any(b != a + 1 for a, b in zip(ids, ids[1:])):
-        raise ValueError("expected {} consecutive FENCE snapshots for {} completed cases, got {}; "
+        raise ValueError("expected {} consecutive drain snapshots for {} completed cases, got {}; "
                          "run with -- +evu_mem_trace=1 and keep the full log".format(
                              expected, len(results), len(ids)))
     output = []
     for index, result in enumerate(results):
         offset = index * per_case + 2 * warmup
         start_id, end_id = ids[offset:offset + 2]
-        start, end = fences[start_id], fences[end_id]
+        start, end = drains[start_id], drains[end_id]
         if not REQUIRED.issubset(start) or not REQUIRED.issubset(end):
-            raise ValueError("incomplete formal FENCE snapshot")
+            raise ValueError("incomplete formal drain snapshot")
         values = ["first=" + result["first"], "c=" + result["c"],
-                  "fences={}:{}".format(start_id, end_id),
-                  "fence_cycles=" + str(counter_delta(start["VMU"], end["VMU"], "t"))]
+                  "drains={}:{}".format(start_id, end_id),
+                  "drain_cycles=" + str(counter_delta(start["VMU"], end["VMU"], "t"))]
         for key in ("dpw", "defer", "used", "drop"):
             if key in start["EXE"] or key in end["EXE"]:
                 values.append(key + "=" + str(counter_delta(start["EXE"], end["EXE"], key)))
@@ -161,7 +161,7 @@ def records(lines, hardware=HARDWARE):
 
 def summarize(lines):
     header = None
-    fences = {}
+    drains = {}
     results = []
     output = []
     # Guest UART and simulator stdout may interleave, even within one line.
@@ -174,23 +174,25 @@ def summarize(lines):
             if match.group(1) is None:
                 if "r" in sample:
                     if header is not None:
-                        output.extend(summarize_run(header, fences, results))
-                    header, fences, results = sample, {}, []
+                        output.extend(summarize_run(header, drains, results))
+                    header, drains, results = sample, {}, []
                 elif header is not None:
                     if any(result["first"] == sample["first"] for result in results):
                         raise ValueError("duplicate result for first=" + sample["first"])
                     results.append(sample)
             elif header is not None:
-                fence = int(sample["fence"])
+                drain = int(sample.get("drain", sample.get("fence", -1)))
+                if drain < 0:
+                    raise ValueError("EVU snapshot is missing its drain index")
                 kind = snapshot_key(match.group(1), sample)
-                group = fences.setdefault(fence, {})
+                group = drains.setdefault(drain, {})
                 if kind in group:
-                    raise ValueError("duplicate snapshot at fence {}: {}".format(fence, kind))
+                    raise ValueError("duplicate snapshot at drain {}: {}".format(drain, kind))
                 group[kind] = sample
     if header is not None:
-        output.extend(summarize_run(header, fences, results))
+        output.extend(summarize_run(header, drains, results))
     if not output:
-        raise ValueError("no completed online-softmax cases with FENCE snapshots")
+        raise ValueError("no completed online-softmax cases with drain snapshots")
     return output
 
 
@@ -217,8 +219,8 @@ def format_table(summary):
                     ("Diagnostic drain cycles", "INT", "drain"),
                     ("FP flags (1 = inexact)", "INT", "fl"),
                     ("EVU errors", "INT", "err"))),
-        ("Formal interval", (("FENCE pair", "INT", "fences"),
-                             ("Snapshot cycles", "INT", "fence_cycles"),
+        ("Formal interval", (("Drain snapshot pair", "INT", "drains"),
+                             ("Drain interval cycles", "INT", "drain_cycles"),
                              ("Address/permission checks", "PREFLIGHT", "checks"),
                              ("Preflight busy cycles", "PREFLIGHT", "busy"),
                              ("CPU waiting for preflight", "PREFLIGHT", "outputwait"),
@@ -254,9 +256,9 @@ def format_table(summary):
         if value is None:
             return "-"
         if kind == "VMU" and key in ("cmd", "tag"):
-            cycles = int(case["INT"]["fence_cycles"])
+            cycles = int(case["INT"]["drain_cycles"])
             return "{:.2f}".format(int(value) / cycles) if cycles else "-"
-        if key in ("epc", "fences"):
+        if key in ("epc", "drains"):
             return value
         return "{:,}".format(int(value))
 

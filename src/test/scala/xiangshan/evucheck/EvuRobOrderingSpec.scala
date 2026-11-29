@@ -135,7 +135,7 @@ class EvuRobOrderingSpec extends AnyFlatSpec with ChiselScalatestTester with Mat
         i.empty.poke(false.B); i.busy.poke(true.B)
       }
       drain()
-      for ((op, vill) <- Seq((0x45, true), (0x46, false), (0x1a, false))) {
+      for ((op, vill) <- Seq((0x45, true), (0x46, false))) {
         enqueue(4, op); i.illegal.poke(vill.B); retire(4, 16)
         i.published.expect(false.B); d.clock.step(); i.blocked.expect(true.B); drain()
       }
@@ -178,10 +178,11 @@ class EvuRobOrderingSpec extends AnyFlatSpec with ChiselScalatestTester with Mat
       entries(f7).noSpec shouldBe false
       entries(f7).blockBack shouldBe false
     }
-    for (f7 <- Seq(0x11, 0x53, 0x1a, 0x45, 0x46)) {
+    for (f7 <- Seq(0x11, 0x53, 0x45, 0x46)) {
       entries(f7).noSpec shouldBe true
       entries(f7).blockBack shouldBe true
     }
+    entries.contains(0x1a) shouldBe false
     for (retired <- Seq(0x18, 0x19, 0x50, 0x5e)) {
       entries.contains(retired) shouldBe false
     }

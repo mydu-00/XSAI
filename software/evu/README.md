@@ -84,9 +84,12 @@ make -C software/evu ARCH=riscv64-xs TOOLCHAIN=LLVM NAME=vector_add_evu_test
 
 For each supported test, require GOOD TRAP, no assertion/difftest failure and
 zero outstanding EVU commands. Ordinary stores complete only after real
-physical write acknowledgements. FENCE drains older EVU work. WAIT has been
-removed; selector 0x19 is illegal and old binaries must be rebuilt using
-`XV_FENCE()`. Each ordinary command publishes its own flags and errors.
+physical write acknowledgements. In the XSAI integration, `EVU_SYNC()` emits
+`mrelease sync0` followed by `macquire sync0, target`; the AMU delays the
+release notification until older EVU commands and their status have drained.
+The first call resets sync0, so reserve that token for the EVU test. Selector
+0x1a is reserved; rebuild guests with the current helper. Each
+ordinary command publishes its own flags and errors.
 
 `XV_SLIDEUP(vd, offset, vs, sew)` and `XV_SLIDEDOWN(vd, offset, vs, sew)`
 take an unsigned 64-bit scalar offset. They map to Saturn's `.vx` forms;
@@ -137,7 +140,7 @@ make -C software/evu ARCH=riscv64-xs TOOLCHAIN=LLVM NAME=online_softmax_evu_test
 The kernel contains no CUTE operation, dedicated quantization or final
 probability normalization. Compare identical software options, warmup and
 completion boundaries. Historical cycle counts are not new migration results.
-For formal FENCE intervals, build with `EVU_SOFTMAX_DRAIN_DIAG=1`, use
+For formal drain intervals, build with `EVU_SOFTMAX_DRAIN_DIAG=1`, use
 the variant-specific image with `-- +evu_mem_trace=1`, then run
 `software/evu/scripts/summarize_softmax_fences.py` on its log.
 The schedule is implemented in [online_softmax_evu_test.c](online_softmax_evu_test.c).
@@ -212,7 +215,7 @@ arithmetic; its reduction oracle assumes DLEN=512. Timing starts after preparati
 and draining, includes input loads and final output stores, and ends after EVU
 and scalar-memory fences. Kernel VL changes are timed; initialization and checking are outside
 timing. There is no empty-case subtraction. Compare the same image, options,
-sample index and timing boundaries between hardware revisions. FENCE-delta
+sample index and timing boundaries between hardware revisions. Drain-snapshot
 counters isolate an interval only when the corresponding hardware snapshots
 are present; end-of-guest wait counters are not automatically interval counts.
 
@@ -242,7 +245,7 @@ outside timing. `EVU_RMS_SAMPLES`, `EVU_RMS_BF16_INPUT`, `EVU_RMS_EPS` and
 paths. Format 12 identifies this four-row-batched tile schedule, which is not
 the original format-11 cross-batch overlap schedule. The counter summary
 script also accepts this profile and requires 4,608 final output bytes when
-hardware FENCE snapshots are available. Do not compare raw cycles against the
+hardware drain snapshots are available. Do not compare raw cycles against the
 `[4,512]` workload as a speedup: both its shape and element count differ.
 
 For cycles-only profiling without guest-side CPU reference computation:

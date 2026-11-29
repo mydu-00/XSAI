@@ -24,7 +24,7 @@ object EvuScalarPreflight {
       Mux(csr.configured && csr.config.vl === 0.U, 0.U, 4.U),
       Mux(csr.configured, csr.config.vl << incomingSew, incoming.length))
     val configOp = incomingOp === EvuIsa.setvli || incomingOp === EvuIsa.setvl
-    val control = configOp || incomingOp === EvuIsa.fence
+    val control = configOp
     val illegalConfig = !control && (csr.config.vill ||
       !EvuIsa.supportsElementWidth(incomingOp.pad(8), incomingSew))
     val effectiveLmul = Mux(csr.configured, csr.config.vtype(2, 0), 0.U)
@@ -204,15 +204,13 @@ object EvuScalarPreflight {
         }
       }
       val trace = freechips.rocketchip.util.PlusArg("evu_mem_trace", width = 1)
-      val fenceIndex = RegInit(0.U(32.W))
       val outputWait = RegInit(0.U(64.W))
       val serialWait = RegInit(0.U(64.W))
       when(memory && !check.resp.valid && !check.cancel) { outputWait := outputWait + 1.U }
       when(stalled) { serialWait := serialWait + 1.U }
-      when(csr.completed.valid && csr.completed.bits.opcode === xiangshan.evu.EvuOpcode.Fence) {
-        fenceIndex := fenceIndex + 1.U
+      when(csr.drainResult.valid) {
         when(trace.asBool) {
-          printf(p"[EVU-PREFLIGHT] fence=${fenceIndex} cmd=${perf.commands} busy=${perf.busy} checks=${perf.checks} reads=${perf.reads} writes=${perf.writes} fullstore=${perf.fullStores} lookupstall=${perf.lookupStall} tlbreq=${perf.tlbRequests} tlbmiss=${perf.tlbMisses} sbwait=${perf.sbWait} outputwait=${outputWait} serialwait=${serialWait}\n")
+          printf(p"[EVU-PREFLIGHT] drain=1 cmd=${perf.commands} busy=${perf.busy} checks=${perf.checks} reads=${perf.reads} writes=${perf.writes} fullstore=${perf.fullStores} lookupstall=${perf.lookupStall} tlbreq=${perf.tlbRequests} tlbmiss=${perf.tlbMisses} sbwait=${perf.sbWait} outputwait=${outputWait} serialwait=${serialWait}\n")
         }
       }
     }

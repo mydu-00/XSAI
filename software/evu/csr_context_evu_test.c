@@ -35,7 +35,7 @@ static int csr_context_test_main(void) {
   XV_LOAD(2, three, 2);
   XV_FDIV(3, 2, 1, 2);
   XV_STORE(3, result, 2);
-  XV_FENCE();
+  EVU_SYNC();
   ok &= XV_CSR_READ(XV_EFFLAGS) == 1;
   for (unsigned i = 0; i < 128; ++i) ok &= result[i] == 0x3eaaaaab;
   XV_LOAD(0, seed[0], 2);
@@ -70,14 +70,14 @@ static int csr_context_test_main(void) {
   XV_LOAD(29, seed[29], 2);
   XV_LOAD(30, seed[30], 2);
   XV_LOAD(31, seed[31], 2);
-  XV_FENCE();
+  EVU_SYNC();
   xv_setvl(13, 0x0f); /* e16,mf2; save helpers must still preserve every VRF byte. */
   XV_CSR_WRITE(XV_EFFLAGS, 5);
   XV_CSR_WRITE(XV_EVXSAT, 1);
   if (xv_context_save(&saved)) { ok = 0; goto done; }
   xv_setvl(128, 0x10);
   XV_LOAD(0, three, 2);
-  XV_FENCE();
+  EVU_SYNC();
   XV_CSR_WRITE(XV_EFFLAGS, 0);
   XV_CSR_WRITE(XV_EVXSAT, 0);
   if (xv_context_restore(&saved) || xv_context_save(&observed)) { ok = 0; goto done; }

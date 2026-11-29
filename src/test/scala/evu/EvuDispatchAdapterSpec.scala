@@ -209,7 +209,7 @@ class EvuDispatchAdapterSpec extends AnyFlatSpec with ChiselScalatestTester with
         0x11 -> EvuOpcode.Store,
         0x3e -> EvuOpcode.SlideUp,
         0x3f -> EvuOpcode.SlideDown,
-        0x1a -> EvuOpcode.Fence,
+        0x1a -> EvuOpcode.Invalid,
         0x51 -> EvuOpcode.GatherImm
       )
       for ((funct7, opcode) <- operations) {

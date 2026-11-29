@@ -40,6 +40,8 @@ class AmuCtrlBufferIO()(implicit val p: Parameters, val params: BackendParams) e
   val evuPreflightReasons = Output(new xiangshan.evu.EvuPreflightReasons)
   val configPublished = Input(Valid(UInt((new RobPtr).getWidth.W)))
   val evuRetired = Output(Valid(new xiangshan.evu.EvuRetiredCommand(p(ExternalVectorKey), (new RobPtr).getWidth)))
+  val evuMreleaseDrainRequest = Option.when(p(ExternalVectorKey).enable)(Decoupled(UInt((new RobPtr).getWidth.W)))
+  val evuMreleaseDrainDone = Option.when(p(ExternalVectorKey).enable)(Input(Valid(UInt((new RobPtr).getWidth.W))))
 
   // rob wb
   val wb = Flipped(params.genWrite2CtrlBundles)
@@ -159,6 +161,12 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
 
   def connectROB(robImp: RobImp) = {
     io.configPublished := robImp.io.evuConfigPublished
+    io.evuMreleaseDrainDone.foreach(_ := robImp.io.evuMreleaseDrainDone.get)
+    robImp.io.evuMreleaseDrainRequest.foreach { request =>
+      request.valid := io.evuMreleaseDrainRequest.get.valid
+      request.bits := io.evuMreleaseDrainRequest.get.bits
+      io.evuMreleaseDrainRequest.get.ready := request.ready
+    }
     io.dispatchEvuMaps.foreach(_ := robImp.io.dispatchEvuMaps.get)
     for (i <- 0 until RenameWidth) {
       io.enq(i).valid := robImp.io.enq.req(i).valid && robImp.canEnqueue(i) && !robImp.io.redirect.valid
@@ -377,15 +385,60 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
   val issuePtr = RegInit(0.U.asTypeOf(new RobPtr))
   val dispatchPtr = if (separateIssue) issuePtr else deqPtr
   val issueEntries = (0 until CommitWidth).map(i => amuCtrlEntries((dispatchPtr + i.U).value))
-  val issueBarrier = RegInit(false.B)
   val issuedOutstanding = amuCtrlEntries.map(e => e.valid && e.evuAccepted && !e.canDeq).reduce(_ || _)
   val statusDrain = RegInit(0.U(4.W))
   statusDrain := Cat(statusDrain(2, 0), io.evuCompletion.map(_.fire).getOrElse(false.B))
-  when(issueBarrier && !issuedOutstanding && !statusDrain.orR && !evuStatusPulse) {
-    issueBarrier := false.B
-  }
+  val mreleaseDrainRequested = RegInit(false.B)
+  val mreleaseDrainComplete = RegInit(false.B)
+  val mreleaseDrainOwnerValid = RegInit(false.B)
+  val mreleaseDrainOwner = RegInit(0.U.asTypeOf(new RobPtr))
+  val busyEntries = amuCtrlEntries.map(e =>
+    e.valid && e.needAMU && e.writebacked && e.amuCtrl.evu && !e.canDeq
+  )
+  io.evuBusy := busyEntries.reduce(_ || _) || statusDrain.orR
   def issuedOrSkipped(e: AmuCtrlEntry): Bool =
     e.valid && e.committed && (!e.needAMU || e.canDeq || e.evuAccepted)
+  def evuOutstandingBefore(ptr: RobPtr): Bool = amuCtrlEntries.zipWithIndex.map { case (entry, index) =>
+    val entryPtr = Wire(new RobPtr)
+    entryPtr.value := index.U
+    entryPtr.flag := deqPtr.flag ^ (index.U < deqPtr.value)
+    entry.valid && entry.needAMU && entry.amuCtrl.evu && !entry.canDeq && entryPtr < ptr
+  }.reduce(_ || _)
+
+  val releaseCandidates = issueEntries.zipWithIndex.map { case (entry, index) =>
+    val olderIssued = issueEntries.take(index).map(issuedOrSkipped).foldLeft(true.B)(_ && _)
+    entry.amuReqValid && !entry.amuCtrl.evu && entry.amuCtrl.op === AmuCtrlIO.releaseOp() && olderIssued
+  }
+  val releaseCandidate = releaseCandidates.reduce(_ || _)
+  val releaseCandidatePtr = PriorityMux(releaseCandidates.zip((0 until CommitWidth).map(i =>
+    (dispatchPtr + i.U).asUInt)))
+  val releaseOwnerMatches = mreleaseDrainOwnerValid && mreleaseDrainOwner.asUInt === releaseCandidatePtr
+  val releaseCandidateOlderOutstanding = evuOutstandingBefore(releaseCandidatePtr.asTypeOf(new RobPtr))
+  val evuCompletionFire = io.evuCompletion.map(_.fire).getOrElse(false.B)
+  io.evuMreleaseDrainRequest.foreach { request =>
+    request.valid := releaseCandidate && !releaseCandidateOlderOutstanding && !statusDrain.orR &&
+      !evuStatusPulse && !evuCompletionFire && !mreleaseDrainRequested &&
+      !(releaseOwnerMatches && mreleaseDrainComplete) && !io.redirect.valid
+    request.bits := releaseCandidatePtr
+    when(request.fire) {
+      mreleaseDrainRequested := true.B
+      mreleaseDrainComplete := false.B
+      mreleaseDrainOwnerValid := true.B
+      mreleaseDrainOwner := releaseCandidatePtr.asTypeOf(new RobPtr)
+    }
+  }
+  io.evuMreleaseDrainDone.foreach { done =>
+    when(done.valid && mreleaseDrainRequested && mreleaseDrainOwnerValid &&
+      done.bits === mreleaseDrainOwner.asUInt) {
+      mreleaseDrainRequested := false.B
+      mreleaseDrainComplete := true.B
+    }
+  }
+  when(mreleaseDrainOwnerValid && cancelledOwners(mreleaseDrainOwner.value)) {
+    mreleaseDrainRequested := false.B
+    mreleaseDrainComplete := false.B
+    mreleaseDrainOwnerValid := false.B
+  }
 
   class AmuCtrlTableEntry extends Bundle {
     val op = UInt(2.W)
@@ -403,11 +456,26 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
 
   io.toAMU.zipWithIndex.foreach { case (amuCtrl, i) =>
     val deqEntry = issueEntries(i)
+    val issueRobPtr = dispatchPtr + i.U
     val olderAmuReqValid = if (i == 0) false.B else issueEntries.take(i).map(_.amuReqValid).reduce(_ || _)
     val olderIssued = issueEntries.take(i).map(issuedOrSkipped).foldLeft(true.B)(_ && _)
+    // This gates only later accelerator requests; scalar instructions do not
+    // use this AMU issue path and continue to make progress.
+    val olderReleasePending = issueEntries.take(i).map(e =>
+      e.amuReqValid && !e.amuCtrl.evu && e.amuCtrl.op === AmuCtrlIO.releaseOp()
+    ).foldLeft(false.B)(_ || _)
+    val isMrelease = !deqEntry.amuCtrl.evu &&
+      deqEntry.amuCtrl.op === AmuCtrlIO.releaseOp()
+    val olderEvuOutstanding = evuOutstandingBefore(issueRobPtr)
+    val releaseDrainCompleteForEntry = mreleaseDrainOwnerValid &&
+      mreleaseDrainOwner.asUInt === issueRobPtr.asUInt && mreleaseDrainComplete
+    val releaseReady = !isMrelease || !p(ExternalVectorKey).enable.B ||
+      (releaseDrainCompleteForEntry && !olderEvuOutstanding && !statusDrain.orR &&
+        !evuStatusPulse && !evuCompletionFire)
     deqEntry.checkSanity(s"AMUCtrlBuffer: deqEntry[$i]")
-    amuCtrl.valid := deqEntry.amuReqValid && !io.redirect.valid &&
-      (if (separateIssue) olderIssued && !issueBarrier else true.B)
+    amuCtrl.valid := deqEntry.amuReqValid && releaseReady && !io.redirect.valid &&
+      !olderReleasePending && (if (separateIssue) olderIssued else true.B)
+    XSPerfAccumulate("evu_mrelease_wait_cycles", deqEntry.amuReqValid && isMrelease && !releaseReady)
     mapPool.foreach { pool =>
       pool.io.read(i) := deqEntry.mapSlot.get
       pool.io.readBase(i) := deqEntry.amuCtrl.evuData.base
@@ -428,11 +496,13 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
             printf(p"[EVU-PREFLIGHT-CMD] event=send rob=${(dispatchPtr + i.U).asUInt} pc=0x${Hexadecimal(pc)} t=${ticks}\n")
           }
         }
-        when(separateIssue.B && f7 === xiangshan.evu.EvuIsa.fence) {
-          issueBarrier := true.B
-        }
       }.otherwise {
         deqEntry.canDeq := true.B
+        when(isMrelease && releaseDrainCompleteForEntry) {
+          mreleaseDrainRequested := false.B
+          mreleaseDrainComplete := false.B
+          mreleaseDrainOwnerValid := false.B
+        }
       }
     }
     val mmaio = amuCtrl.bits.data.asTypeOf(new AmuMmaIO)
@@ -487,7 +557,7 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
     val entry = amuCtrlEntries(completionPtr.value)
     val f7 = entry.amuCtrl.evuData.instr(31, 25)
     arithmeticCompletion := !completion.bits.exception && !EvuIsa.isLoad(f7) && !EvuIsa.isStore(f7) &&
-      f7 =/= EvuIsa.fence && f7 =/= EvuIsa.setvli && f7 =/= EvuIsa.setvl
+      f7 =/= EvuIsa.setvli && f7 =/= EvuIsa.setvl
     completion.ready := entry.valid && entry.needAMU && entry.writebacked && entry.committed &&
       entry.amuCtrl.evu && entry.evuAccepted && !entry.canDeq && !io.redirect.valid
     when (completion.fire) {
@@ -523,12 +593,8 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
     }
   }
 
-  // A retired FENCE must keep dispatch blocked through the ROB ->
-  // backend -> CSR status pipeline as well as through the final write Ack.
-  val busyEntries = amuCtrlEntries.map(e =>
-    e.valid && e.needAMU && e.writebacked && e.amuCtrl.evu && !e.canDeq
-  )
-  io.evuBusy := busyEntries.reduce(_ || _) || statusDrain.orR
+  // Keep status publication in the drain predicate after the final command
+  // completion; the physical EVU drain is requested only after this clears.
   io.evuDrainWork.foreach { work =>
     val setvli = amuCtrlEntries.map(_.amuCtrl.evuData.instr(31, 25) === xiangshan.evu.EvuIsa.setvli)
     work.nonSetvli := busyEntries.zip(setvli).map { case (b, s) => b && !s }.reduce(_ || _)
@@ -556,8 +622,7 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
   when(retiredSetvli) { ownerLive := true.B; ownerPublished := false.B }
   val controls = amuCtrlEntries.map { e =>
     val f7 = e.amuCtrl.evuData.instr(31, 25)
-    val serial = f7 === xiangshan.evu.EvuIsa.fence || f7 === xiangshan.evu.EvuIsa.setvli ||
-      f7 === xiangshan.evu.EvuIsa.setvl
+    val serial = f7 === xiangshan.evu.EvuIsa.setvli || f7 === xiangshan.evu.EvuIsa.setvl
     e.valid && e.needAMU && e.writebacked && e.amuCtrl.evu && !e.canDeq && serial
   }
   val preflightControl = controls.reduce(_ || _)
@@ -575,7 +640,7 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
   if (separateIssue) {
     val issueAdvance = issueEntries.zip(io.toAMU).map { case (entry, port) => issuedOrSkipped(entry) || port.fire }
     val issueCount = PriorityEncoder(issueAdvance.map(!_) :+ true.B)
-    val nextIssuePtr = issuePtr + Mux(!issueBarrier && !io.redirect.valid, issueCount, 0.U)
+    val nextIssuePtr = issuePtr + Mux(!io.redirect.valid, issueCount, 0.U)
     // Scalar entries can retire while a barrier freezes EVU dispatch. Never
     // leave the issue cursor behind entries that retirement has invalidated.
     issuePtr := Mux(isAfter(nextDeqPtr, nextIssuePtr), nextDeqPtr, nextIssuePtr)
@@ -583,10 +648,9 @@ class AmuCtrlBuffer()(implicit override val p: Parameters, val params: BackendPa
     // never re-issued; retirement stays the sole completion/status owner.
     when(io.redirect.valid) { issuePtr := nextDeqPtr }
     XSPerfAccumulate("evu_amu_issue_window_blocked", issueEntries.head.valid &&
-      issueEntries.head.committed && !issueBarrier && !io.toAMU.map(_.fire).reduce(_ || _) &&
+      issueEntries.head.committed && !io.toAMU.map(_.fire).reduce(_ || _) &&
       issueEntries.map(_.amuReqValid).reduce(_ || _))
     XSPerfAccumulate("evu_amu_issue_ahead_cycles", issuePtr =/= deqPtr && issuedOutstanding)
-    XSPerfAccumulate("evu_amu_barrier_cycles", issueBarrier)
   }
   // Update deqPtr and invalidate entries
   deqPtr := nextDeqPtr

@@ -13,12 +13,12 @@ def case(first, base, warmup=1, diagnostic=1):
         values += [values[-1], values[-1] + 100, values[-1] + 100]
     lines = []
     for i, value in enumerate(values):
-        fence = base + i
-        lines.append("[EVU-VMU] fence={} t={} ack={}\n".format(fence, 100 * i, value))
-        lines.append("[EVU-EXE] fence={} dpw=0 defer={} used={} drop=0\n".format(fence, value, value))
+        drain = base + i
+        lines.append("[EVU-VMU] drain={} t={} ack={}\n".format(drain, 100 * i, value))
+        lines.append("[EVU-EXE] drain={} dpw=0 defer={} used={} drop=0\n".format(drain, value, value))
         for path in ("fp_fma", "fp_cmp", "fp_exp"):
-            lines.append("[EVU-FU] fence={} path={} issue={} idle={} arb=0 qi=0 slot=0 pri=0\n".format(
-                fence, path, value, value))
+            lines.append("[EVU-FU] drain={} path={} issue={} idle={} arb=0 qi=0 slot=0 pri=0\n".format(
+                drain, path, value, value))
     lines.append("[OS] first={} c=137\n".format(first))
     return lines
 
@@ -28,15 +28,15 @@ class SoftmaxFenceSummaryTest(unittest.TestCase):
         lines = ["[OS] r=32 w=1 diag=1\n"] + case(0, 40) + case(1, 47)
         result = summarize(lines)
         self.assertEqual(len(result), 12)
-        self.assertIn("first=0 c=137 fences=42:43", result[0])
+        self.assertIn("first=0 c=137 drains=42:43", result[0])
         self.assertIn("used=10", result[0])
         self.assertIn("ack=10", result[1])
         self.assertIn("issue=10 idle=10", result[3])
-        self.assertIn("first=1 c=137 fences=49:50", result[6])
+        self.assertIn("first=1 c=137 drains=49:50", result[6])
 
     def test_disabled_warmup_and_diagnostic(self):
         result = summarize(["[OS] r=32 w=0 diag=0\n"] + case(1, 7, 0, 0))
-        self.assertIn("fences=7:8", result[0])
+        self.assertIn("drains=7:8", result[0])
         self.assertIn("issue=10", result[3])
 
     def test_padded_fields_and_guest_results_interleaved_before_case_end(self):
@@ -45,9 +45,9 @@ class SoftmaxFenceSummaryTest(unittest.TestCase):
         lines[21] = lines[21].rstrip("\n") + first
         result = summarize(["[OS] r=32 w=1 diag=1\n"] +
                            [re.sub(r"=(?=\d)", "=       ", line) for line in lines])
-        self.assertIn("fences=2:3", result[0])
+        self.assertIn("drains=2:3", result[0])
         self.assertIn("ack=10", result[1])
-        self.assertIn("fences=9:10", result[6])
+        self.assertIn("drains=9:10", result[6])
 
     def test_bank_counters_and_execution_waits_are_differenced(self):
         lines = case(0, 0)
@@ -78,16 +78,21 @@ class SoftmaxFenceSummaryTest(unittest.TestCase):
         self.assertIn("vfw=4 vnew=5", result[2])
         self.assertIn("nowork=6 loadwait=7 fwait=8", result[3])
 
-    def test_concatenated_runs_keep_their_own_fence_numbering(self):
+    def test_concatenated_runs_keep_their_own_drain_numbering(self):
         run = ["[OS] r=32 w=1 diag=1\n"] + case(0, 0)
         self.assertEqual(len(summarize(run + run)), 12)
+
+    def test_legacy_fence_labeled_snapshots_remain_readable(self):
+        lines = [line.replace("drain=", "fence=") for line in case(0, 0)]
+        result = summarize(["[OS] r=32 w=1 diag=1\n"] + lines)
+        self.assertIn("drains=2:3", result[0])
 
     def test_uart_can_split_a_hardware_field_name_and_value(self):
         text = "".join(["[OS] r=32 w=1 diag=1\n"] + case(0, 0) + case(1, 7))
         for first, fence in ((0, 3), (1, 10)):
             guest = "[OS] first={} c=137\n".format(first)
             text = text.replace(guest, "")
-            prefix = "[EVU-FU] fence={} path=fp_fma".format(fence)
+            prefix = "[EVU-FU] drain={} path=fp_fma".format(fence)
             lines = text.splitlines(keepends=True)
             for index, line in enumerate(lines):
                 if line.startswith(prefix):
@@ -103,20 +108,20 @@ class SoftmaxFenceSummaryTest(unittest.TestCase):
         self.assertIn("nowork=0 fwait=0", result[3])
         self.assertIn("nowork=0 fwait=0", result[9])
 
-    def test_optional_preflight_counters_match_the_formal_fence_interval(self):
+    def test_optional_preflight_counters_match_the_formal_drain_interval(self):
         lines = case(0, 0)
         for fence in range(7):
             values = " ".join("{}={}".format(key, fence * (index + 1)) for index, key in enumerate(
                 ("cmd", "busy", "checks", "reads", "writes", "fullstore", "lookupstall",
                  "tlbreq", "tlbmiss", "sbwait", "outputwait", "serialwait")))
-            lines.append("[EVU-PREFLIGHT] fence={} {}\n".format(fence, values))
+            lines.append("[EVU-PREFLIGHT] drain={} {}\n".format(fence, values))
         result = summarize(["[OS] r=32 w=1 diag=1\n"] + lines)
         self.assertEqual(len(result), 7)
         self.assertIn("[OS-PREFLIGHT] first=0 cmd=1 busy=2 checks=3", result[-1])
         self.assertIn("outputwait=11 serialwait=12", result[-1])
 
     def test_counter_reset_inside_formal_interval_fails(self):
-        lines = [line.replace("fence=3 t=300 ack=1010", "fence=3 t=300 ack=1")
+        lines = [line.replace("drain=3 t=300 ack=1010", "drain=3 t=300 ack=1")
                  for line in case(0, 0)]
         with self.assertRaisesRegex(ValueError, "counter reset"):
             summarize(["[OS] r=32 w=1 diag=1\n"] + lines)
@@ -126,12 +131,12 @@ class SoftmaxFenceSummaryTest(unittest.TestCase):
             summarize(["[OS] r=32 w=1 diag=1\n", "[OS] first=0 c=137\n"])
 
     def test_missing_fu_snapshot_fails(self):
-        lines = [line for line in case(0, 0) if "fence=3 path=fp_exp" not in line]
+        lines = [line for line in case(0, 0) if "drain=3 path=fp_exp" not in line]
         with self.assertRaisesRegex(ValueError, "incomplete"):
             summarize(["[OS] r=32 w=1 diag=1\n"] + lines)
 
     def test_missing_preflight_snapshot_fails(self):
-        lines = case(0, 0) + ["[EVU-PREFLIGHT] fence=2 cmd=1\n"]
+        lines = case(0, 0) + ["[EVU-PREFLIGHT] drain=2 cmd=1\n"]
         with self.assertRaisesRegex(ValueError, "incomplete formal preflight"):
             summarize(["[OS] r=32 w=1 diag=1\n"] + lines)
 
@@ -174,14 +179,14 @@ class SoftmaxFenceSummaryTest(unittest.TestCase):
                 values = {"path": "fp_fma", "stage": "fold", "op": "red_sum", "bucket": "2"}
                 text = " ".join(label + "=" + values[label] for label in labels)
                 text += " " + " ".join(key + "=" + str((i + 1) * fence) for i, key in enumerate(keys))
-                lines.append("[EVU-{}] fence={} {}\n".format(tag, fence, text))
+                lines.append("[EVU-{}] drain={} {}\n".format(tag, fence, text))
         result = summarize(["[OS] r=32 w=1 diag=1\n"] + lines)
         self.assertIn("[OS-OP] first=0 op=red_sum inst=1 issue=2 e16=3 e32=4 dep=5 operand=6 feedback=7 completed=8 latency=9", result)
         self.assertTrue(any("path=fp_fma stage=fold issue=1" in line for line in result))
         self.assertTrue(any("bucket=2 load=1 store=2" in line for line in result))
         table = format_table(result)
         self.assertTrue(any("red_sum mean cycles" in line and "1.1" in line for line in table))
-        missing = [line for line in lines if not line.startswith("[EVU-READ] fence=3 ")]
+        missing = [line for line in lines if not line.startswith("[EVU-READ] drain=3 ")]
         with self.assertRaisesRegex(ValueError, "incomplete formal diagnostic"):
             summarize(["[OS] r=32 w=1 diag=1\n"] + missing)
 
@@ -193,7 +198,7 @@ class SoftmaxFenceSummaryTest(unittest.TestCase):
         keys = DIAGNOSTICS["SCHED"][1]
         for fence in range(7):
             text = " ".join(key + "=" + str(fence) for key in keys)
-            lines.append("[EVU-SCHED] fence={} path=fp_fma {}\n".format(fence, text))
+            lines.append("[EVU-SCHED] drain={} path=fp_fma {}\n".format(fence, text))
         text = "".join(["[OS] r=32 w=1 diag=1\n"] + lines)
         text = text.replace("ordinary_idle=3", "ordinary_[OS] DONE\nidle=3")
         result = summarize(text.splitlines(keepends=True))
@@ -203,10 +208,10 @@ class SoftmaxFenceSummaryTest(unittest.TestCase):
     def test_geometry_is_not_differenced_and_must_match(self):
         lines = case(0, 0)
         for fence in range(7):
-            lines.append("[EVU-CONFIG] fence={} dlen=512 mlen=512 vlen=4096 fma_contexts=2 reduction_contexts=2\n".format(fence))
+            lines.append("[EVU-CONFIG] drain={} dlen=512 mlen=512 vlen=4096 fma_contexts=2 reduction_contexts=2\n".format(fence))
         result = summarize(["[OS] r=32 w=1 diag=1\n"] + lines)
         self.assertIn("[OS-CONFIG] first=0 dlen=512 mlen=512 vlen=4096 fma_contexts=2 reduction_contexts=2", result)
-        changed = [line.replace("dlen=512", "dlen=256") if line.startswith("[EVU-CONFIG] fence=3 ") else line
+        changed = [line.replace("dlen=512", "dlen=256") if line.startswith("[EVU-CONFIG] drain=3 ") else line
                    for line in lines]
         with self.assertRaisesRegex(ValueError, "configuration changed"):
             summarize(["[OS] r=32 w=1 diag=1\n"] + changed)
@@ -214,11 +219,11 @@ class SoftmaxFenceSummaryTest(unittest.TestCase):
     def test_read_hints_use_formal_deltas_and_retired_matrix_records_are_ignored(self):
         lines = case(0, 0)
         for fence in range(7):
-            lines.append("[EVU-BRIDGE] fence={} mte_block={} evu_block={} bridge_block={} "
+            lines.append("[EVU-BRIDGE] drain={} mte_block={} evu_block={} bridge_block={} "
                          "occ0={} occ1={} occ2={} tiles={} gap1={} gap2_3={} gap4_7={} gap8={}\n".format(
                              fence, *([fence * 3] * 11)))
-            lines.append("[EVU-HANDOFF] fence={} path=fp_exp eligible={} idle={}\n".format(fence, fence * 4, fence))
-            lines.append("[EVU-TAIL] fence={} path=fp_fma stage=fold ready_wait={} return_issue={}\n".format(
+            lines.append("[EVU-HANDOFF] drain={} path=fp_exp eligible={} idle={}\n".format(fence, fence * 4, fence))
+            lines.append("[EVU-TAIL] drain={} path=fp_fma stage=fold ready_wait={} return_issue={}\n".format(
                 fence, fence * 5, fence * 2))
             lines.append("[EVU-MATRIX-TASK] task={} peak=2 full=12 burst=3\n".format(fence))
         result = summarize(["[OS] r=32 w=1 diag=1\n"] + lines)

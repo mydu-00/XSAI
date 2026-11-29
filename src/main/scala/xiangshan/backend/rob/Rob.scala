@@ -149,6 +149,8 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
     val evuPreflightBusy = Output(Bool())
     val evuPreflightReasons = Output(new xiangshan.evu.EvuPreflightReasons)
     val evuRetired = Output(Valid(new xiangshan.evu.EvuRetiredCommand(p(ExternalVectorKey), (new RobPtr).getWidth)))
+    val evuMreleaseDrainRequest = Option.when(p(ExternalVectorKey).enable)(Decoupled(UInt((new RobPtr).getWidth.W)))
+    val evuMreleaseDrainDone = Option.when(p(ExternalVectorKey).enable)(Input(Valid(UInt((new RobPtr).getWidth.W))))
     val evuConfigPublished = Input(Valid(UInt((new RobPtr).getWidth.W)))
     val evuStatus = Output(Valid(new EvuCompletion(p(ExternalVectorKey))))
   })
@@ -956,6 +958,12 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
   io.csr.dirty_fs := GatedValidRegNext(dirty_fs)
   io.csr.dirty_vs := GatedValidRegNext(dirty_vs)
   io.evuRetired := amuBuffer.map(_.io.evuRetired).getOrElse(0.U.asTypeOf(io.evuRetired))
+  io.evuMreleaseDrainRequest.foreach { request =>
+    request.valid := amuBuffer.get.io.evuMreleaseDrainRequest.get.valid
+    request.bits := amuBuffer.get.io.evuMreleaseDrainRequest.get.bits
+    amuBuffer.get.io.evuMreleaseDrainRequest.get.ready := request.ready
+    amuBuffer.get.io.evuMreleaseDrainDone.get := io.evuMreleaseDrainDone.get
+  }
   io.evuStatus := amuBuffer.flatMap(_.io.evuStatus).getOrElse(0.U.asTypeOf(io.evuStatus))
 
   io.csr.dirty_ms := GatedValidRegNext(dirty_ms)

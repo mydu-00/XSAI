@@ -16,7 +16,7 @@ object EvuDecoder extends DecodeConstants {
 
   private def op(funct7: Int, scalarBase: Boolean = false): (BitPat, XSDecodeBase) = {
     val src = if (scalarBase) SrcType.reg else SrcType.no
-    val barrier = Set(0x11, 0x1a, 0x53).contains(funct7)
+    val barrier = Set(0x11, 0x53).contains(funct7)
     xv(funct7) -> XSDecode(src, SrcType.no, SrcType.X, FuType.evu,
       funct7.U, SelImm.IMM_EVU, UopSplitType.X, xWen = false, noSpec = barrier, blockBack = barrier)
   }
@@ -30,12 +30,10 @@ object EvuDecoder extends DecodeConstants {
       xWen = true, noSpec = true, blockBack = true)
   }
 
-  // FENCE stops younger dispatch until the ROB and EVU have drained.
   override val decodeArray: Array[(BitPat, XSDecodeBase)] = Array(
     op(1), op(2), op(3), op(4), op(5), op(6), op(7),
     op(12), op(13), op(14), op(0x0f),
     op(0x11, scalarBase = true),
-    op(0x1a),
     config(registerType = false), config(registerType = true),
     op(0x47, scalarBase = true), op(0x48, scalarBase = true),
     op(0x51),
