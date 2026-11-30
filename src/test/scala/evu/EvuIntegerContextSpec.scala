@@ -45,8 +45,6 @@ class EvuIntegerContextHarness(implicit p: Parameters) extends CoreModule with H
   unit.io.iss <> arb.io.out
   unit.io.iter_write.ready := true.B
   unit.io.scalar_write.ready := true.B
-  unit.io.shared_fp_req.ready := true.B
-  unit.io.shared_fp_resp := 0.U.asTypeOf(unit.io.shared_fp_resp)
   io.issue.valid := unit.io.iss.fire
   io.issue.bits := unit.io.iss.bits.vat
   io.output := unit.io.pipe_write

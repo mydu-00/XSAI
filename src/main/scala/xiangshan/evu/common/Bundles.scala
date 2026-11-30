@@ -282,6 +282,29 @@ class ExecuteMicroOpWithData(nFUs: Int)(implicit p: Parameters) extends ExecuteM
   val rvd_elem  = UInt(32.W)
 }
 
+/** Control carried with a block-pack product through the MX conversion latency. */
+class BlockPackMetadata(egBits: Int) extends Bundle {
+  val destinationEg = UInt(egBits.W)
+  val slot = UInt(3.W)
+  val productFlags = UInt(5.W)
+}
+
+/** FMA-to-converter transaction for one 16-element FP32 block. */
+class BlockPackInputToken(dLen: Int, egBits: Int) extends Bundle {
+  val product = UInt(dLen.W)
+  val destinationEg = UInt(egBits.W)
+  val slot = UInt(3.W)
+  val productFlags = UInt(5.W)
+}
+
+/** Converter-to-FMA transaction; the converted FP4 bytes and their writeback data stay aligned. */
+class BlockPackResultToken(packedBits: Int, egBits: Int) extends Bundle {
+  val packed = UInt(packedBits.W)
+  val destinationEg = UInt(egBits.W)
+  val slot = UInt(3.W)
+  val fflags = UInt(5.W)
+}
+
 class StoreDataMicroOp(implicit p: Parameters) extends CoreBundle()(p) with HasVectorParams {
   val use_stmask = Bool()
   val elem_size = UInt(2.W)

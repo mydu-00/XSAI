@@ -189,8 +189,6 @@ class EvuShortProducerHarness(reduction: Boolean, blockAmax: Boolean = false)(im
   }
   unit.io.iter_write.ready := true.B
   unit.io.scalar_write.ready := true.B
-  unit.io.shared_fp_req.ready := true.B
-  unit.io.shared_fp_resp := 0.U.asTypeOf(unit.io.shared_fp_resp)
   val bypass = Module(new VectorResultForwarding(1, 1, 0, partial = true, retainCycles = 4))
   bypass.io.tail := 0.U
   bypass.io.results(0).valid := unit.io.pipe_write.valid && unit.io.pipeWriteForwardable

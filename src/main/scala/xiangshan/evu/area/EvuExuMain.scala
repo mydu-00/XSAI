@@ -98,10 +98,14 @@ object EvuExuMain {
         cfg("amax_sideband_ports") = ujson.Arr.from(
           if (unit.pipeAmaxQuarters.nonEmpty) (0 until unit.maxPipeDepth).flatMap(i =>
             Seq(s"pipeAmaxQuarters_${i}_valid", s"pipeAmaxQuarters_${i}_bits")) else Nil)
-        cfg("pack_sideband_ports") = ujson.Arr.from(
-          (if (unit.packOut.nonEmpty) Seq("packOut_valid", "packOut_bits", "packBack") ++
+      cfg("pack_sideband_ports") = ujson.Arr.from(
+          (if (unit.packOut.nonEmpty) Seq("packOut_valid", "packOut_bits_product", "packOut_bits_destinationEg",
+            "packOut_bits_slot", "packOut_bits_productFlags", "packBack_valid", "packBack_bits_packed",
+            "packBack_bits_destinationEg", "packBack_bits_slot", "packBack_bits_fflags") ++
             (0 until unit.maxPipeDepth).flatMap(i => Seq(s"pipePackSlots_${i}_valid", s"pipePackSlots_${i}_bits")) else Nil) ++
-          (if (unit.packIn.nonEmpty) Seq("packIn_valid", "packIn_bits", "packedOut") else Nil))
+          (if (unit.packIn.nonEmpty) Seq("packIn_valid", "packIn_bits_product", "packIn_bits_destinationEg",
+            "packIn_bits_slot", "packIn_bits_productFlags", "packedOut_valid", "packedOut_bits_packed",
+            "packedOut_bits_destinationEg", "packedOut_bits_slot", "packedOut_bits_fflags") else Nil))
         unit
       }, args = Array("--target-dir", directory.toString, "--split-verilog"), firtoolOpts = opts)
       write(directory.resolve("fu_config.json"), ujson.write(cfg, indent = 2) + "\n")
@@ -120,7 +124,7 @@ object EvuExuMain {
       cfg("iterative_fu_names") = ujson.Arr()
       cfg("amax_sideband_ports") = ujson.Arr()
       cfg("execution_units") = ujson.Arr("ExecutionUnitfp_fma", "ExecutionUnitfp_mxfp")
-      cfg("pack_connection") = "fma.packOut -> mx.packIn; mx.packedOut -> fma.packBack"
+      cfg("pack_connection") = "fma.packOut token -> mx.packIn; mx.packedOut token -> fma.packBack"
       cfg("pack_sideband_ports") = ujson.Arr.from((0 until 6).flatMap(i =>
         Seq(s"io_pipePackSlots_${i}_valid", s"io_pipePackSlots_${i}_bits")))
       ChiselStage.emitSystemVerilogFile(new ExecutionUnitPackPair(

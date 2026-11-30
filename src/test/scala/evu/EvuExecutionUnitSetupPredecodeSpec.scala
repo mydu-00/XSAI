@@ -47,8 +47,6 @@ class EvuExecutionUnitSetupHarness(implicit p: Parameters) extends Module {
     unit.iss.bits := io.issue.bits
     unit.scalar_write.ready := io.scalarReady
     unit.iter_write.ready := true.B
-    unit.shared_fp_req.ready := true.B
-    unit.shared_fp_resp := 0.U.asTypeOf(unit.shared_fp_resp)
   }
   val a = current.io
   val b = baseline.io
@@ -79,8 +77,7 @@ class EvuExecutionUnitSetupHarness(implicit p: Parameters) extends Module {
     !a.completed.valid || a.completed.bits === b.completed.bits,
     a.set_vxsat === b.set_vxsat,
     a.set_fflags.valid === b.set_fflags.valid,
-    !a.set_fflags.valid || a.set_fflags.bits === b.set_fflags.bits,
-    a.shared_fp_req.valid === b.shared_fp_req.valid
+    !a.set_fflags.valid || a.set_fflags.bits === b.set_fflags.bits
   ) ++ a.pipe_hazards.zip(b.pipe_hazards).flatMap { case (x, y) => Seq(
     x.valid === y.valid, !x.valid || x.bits.asUInt === y.bits.asUInt)
   } ++ a.tagged_vxsat.zip(b.tagged_vxsat).flatMap { case (x, y) => Seq(

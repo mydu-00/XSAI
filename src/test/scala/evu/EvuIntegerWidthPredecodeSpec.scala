@@ -41,8 +41,6 @@ class EvuIntegerWidthPredecodeHarness(implicit p: Parameters) extends Module {
     unit.io.iss.bits := io.issue.bits
     unit.io.iter_write.ready := true.B
     unit.io.scalar_write.ready := true.B
-    unit.io.shared_fp_req.ready := true.B
-    unit.io.shared_fp_resp := 0.U.asTypeOf(unit.io.shared_fp_resp)
   }
   io.issue.ready := current.io.iss.ready && legacy.io.iss.ready
   io.write := current.io.pipe_write

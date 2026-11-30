@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
 import xiangshan.evu.EvuLowPrecision
-import xiangshan.evu.common.VectorConsts
+import xiangshan.evu.common._
 import xiangshan.evu.insns._
 import yunsuan.vector.cvt.{ConvertFormat, ConvertParams, ConvertScale, GenericConvert, NativeBF16Convert}
 
@@ -44,8 +44,12 @@ class FPLowPrecisionFU(family: String)(implicit p: Parameters)
     extends PipelinedFunctionalUnit(EvuConvertProvider.latency(family)) {
   require(Set("raw", "mx", "bf16").contains(family))
   require(dLen % 64 == 0)
-  val packInput = Option.when(family == "mx")(IO(Input(Valid(UInt(dLen.W)))))
-  val packResult = Option.when(family == "mx")(IO(Output(UInt((dLen / 8 + 5).W))))
+  val packInput = Option.when(family == "mx")(
+    IO(Input(Valid(new BlockPackInputToken(dLen, log2Ceil(egsTotal)))))
+  )
+  val packResult = Option.when(family == "mx")(
+    IO(Output(Valid(new BlockPackResultToken(dLen / 8, log2Ceil(egsTotal)))))
+  )
   val packing = packInput.map(_.valid).getOrElse(false.B)
   // PACK follows the FMA result by exactly two edges and owns the input lane
   // on that cycle. ExecutionUnit gates an ordinary issue with io.stall.
@@ -53,6 +57,13 @@ class FPLowPrecisionFU(family: String)(implicit p: Parameters)
   when(packing) { assert(!io.iss.valid, "PACK and ordinary MX conversion share one input") }
   val input = io.iss.op
   val output = io.pipe(depth - 1)
+  val packMetadata = packInput.map { port =>
+    val metadata = Wire(new BlockPackMetadata(log2Ceil(egsTotal)))
+    metadata.destinationEg := port.bits.destinationEg
+    metadata.slot := port.bits.slot
+    metadata.productFlags := port.bits.productFlags
+    Pipe(port.valid, metadata, depth)
+  }
   val count = dLen / 32
   val sourceBits = EvuLowPrecision.sourceBits(input.funct6, input.rs1)
   // All instructions process DLEN/32 logical values. Packed inputs retain their
@@ -81,7 +92,7 @@ class FPLowPrecisionFU(family: String)(implicit p: Parameters)
       require(core.latency == depth)
       core.io.fire := io.iss.valid || packing
       core.io.src := packInput.map(port => Mux(port.valid,
-        port.bits(32 * lane + 31, 32 * lane), value)).getOrElse(value)
+        port.bits.product(32 * lane + 31, 32 * lane), value)).getOrElse(value)
       core.io.format := Mux(packing, ConvertFormat.E2M1.id.U,
         EvuLowPrecision.format(input.funct6, input.rs1))
       core.io.decode := !packing && EvuLowPrecision.decode(input.funct6, input.rs1)
@@ -116,7 +127,14 @@ class FPLowPrecisionFU(family: String)(implicit p: Parameters)
   io.set_fflags.bits := flags.zip(active).map { case (flag, enabled) => Mux(enabled, flag, 0.U) }.reduce(_ | _)
   io.set_vxsat := false.B
   io.stall := packing
-  packResult.foreach(_ := Cat(flags.reduce(_ | _), VecInit(results.map(_(3,0))).asUInt))
+  packResult.foreach { result =>
+    val metadata = packMetadata.get
+    result.valid := metadata.valid
+    result.bits.packed := VecInit(results.map(_(3,0))).asUInt
+    result.bits.destinationEg := metadata.bits.destinationEg
+    result.bits.slot := metadata.bits.slot
+    result.bits.fflags := metadata.bits.productFlags | flags.reduce(_ | _)
+  }
   io.scalar_write.valid := false.B
   io.scalar_write.bits := DontCare
 }

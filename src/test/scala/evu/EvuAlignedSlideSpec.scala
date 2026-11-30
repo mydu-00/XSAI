@@ -83,8 +83,6 @@ class EvuAlignedSlideHarness(implicit parameters: Parameters) extends CoreModule
   unit.io.iss.bits.wmask := seq.io.iss.bits.eidx_mask
   unit.io.iter_write.ready := true.B
   unit.io.scalar_write.ready := true.B
-  unit.io.shared_fp_req.ready := true.B
-  unit.io.shared_fp_resp := 0.U.asTypeOf(unit.io.shared_fp_resp)
   io.output := unit.io.pipe_write
   io.accepted := seq.io.iss.fire
 }

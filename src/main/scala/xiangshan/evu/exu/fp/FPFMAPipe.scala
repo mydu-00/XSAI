@@ -355,8 +355,8 @@ case class SplitFMAFactory(depth: Int, segmented: Boolean) extends FMAFactory {
 
 class FPFMAPipe(depth: Int, segmentedFPFMA: Boolean, val blockPort: Boolean = false)(implicit p: Parameters)
     extends PipelinedFunctionalUnit(depth + (if (blockPort) 2 else 0))(p) with HasFPUParameters {
-  val toPack = Option.when(blockPort)(IO(Output(Valid(UInt(dLen.W)))))
-  val fromPack = Option.when(blockPort)(IO(Input(UInt((dLen / 8 + 5).W))))
+  val toPack = Option.when(blockPort)(IO(Output(Valid(new BlockPackInputToken(dLen, log2Ceil(egsTotal))))))
+  val fromPack = Option.when(blockPort)(IO(Input(Valid(new BlockPackResultToken(dLen / 8, log2Ceil(egsTotal))))))
   val supported_insns = SIMDFPFMAFactory(depth, segmentedFPFMA).insns
 
   io.stall := false.B
@@ -483,22 +483,27 @@ class FPFMAPipe(depth: Int, segmentedFPFMA: Boolean, val blockPort: Boolean = fa
     val converting = mid.valid && packing(mid.bits)
     val keep = mid.bits.rvs1_data.asTypeOf(Vec(dLen / 32, UInt(32.W)))(mid.bits.scalar(10,7))(31)
     toPack.get.valid := converting
-    toPack.get.bits := Mux(keep, pipe_out.map(_.out).asUInt, 0.U)
+    toPack.get.bits.product := Mux(keep, pipe_out.map(_.out).asUInt, 0.U)
+    toPack.get.bits.destinationEg := mid.bits.wvd_eg
+    toPack.get.bits.slot := xiangshan.evu.EvuBlock.packSlot(mid.bits.scalar)
     val productFlags = pipe_out.flatMap(_.exc).reduce(_ | _)
-    val flags = Pipe(converting, productFlags, 2).bits
+    toPack.get.bits.productFlags := productFlags
     when(converting) {
       io.write.valid := false.B
       io.set_fflags.valid := false.B
     }
     val last = io.pipe(depth + 1)
-    when(last.valid && packing(last.bits)) {
-      val shift = xiangshan.evu.EvuBlock.packSlot(last.bits.scalar) << 6
-      io.write.valid := true.B
-      io.write.bits.eg := last.bits.wvd_eg
-      io.write.bits.data := (fromPack.get(dLen / 8 - 1, 0) << shift).pad(dLen)(dLen-1,0)
+    val packResultExpected = last.valid && packing(last.bits)
+    assert(fromPack.get.valid === packResultExpected,
+      "block.pack result token must match the reserved FMA writeback cycle")
+    when(packResultExpected) {
+      val shift = fromPack.get.bits.slot << 6
+      io.write.valid := fromPack.get.valid
+      io.write.bits.eg := fromPack.get.bits.destinationEg
+      io.write.bits.data := (fromPack.get.bits.packed << shift).pad(dLen)(dLen-1,0)
       io.write.bits.mask := (Fill(dLen / 8, true.B) << shift).pad(dLen)(dLen-1,0)
       io.set_fflags.valid := true.B
-      io.set_fflags.bits := flags | fromPack.get(dLen / 8 + 4, dLen / 8)
+      io.set_fflags.bits := fromPack.get.bits.fflags
     }
   }
 }

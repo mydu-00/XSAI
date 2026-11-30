@@ -134,6 +134,8 @@ class RegisterReadXbar(n: Int, banks: Int)(implicit p: Parameters) extends CoreM
     val out = Vec(banks, new SramReadIO)
   })
 
+  // Arbitrate independently per physical bank: a stalled request on one bank
+  // must not block grants to other banks in the same cycle.
   val arbs = Seq.fill(banks) { Module(new OldestRRArbiter(n)) }
   for (i <- 0 until banks) {
     io.out(i).req <> arbs(i).io.out
@@ -524,6 +526,8 @@ class AraRegisterFile(
   }
 
   // One read grant accesses all 64-bit lanes in parallel.
+  // The per-bank arbiters below keep independent banks busy concurrently;
+  // demand/age/final-operand priority and equal-EG sharing are local to a bank.
   for (bank <- 0 until banksPerLane) {
     val readArb = Module(new OldestRRArbiter(requesterCount))
     val readPorts = allXbars.map(_(bank))

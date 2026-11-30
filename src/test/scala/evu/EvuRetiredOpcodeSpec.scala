@@ -30,8 +30,7 @@ class EvuRetiredOpcodeSpec extends AnyFlatSpec with ChiselScalatestTester {
       specialIssueDepth = 1,
       loadInflightDepth = 8,
       loadResponseDepth = 8,
-      commandDepth = 4,
-      completionDepth = 4
+      commandDepth = 4
     )
     test(LazyModule(new EvuTopHarness(ep)).module)
       .withAnnotations(Seq(VerilatorBackendAnnotation)) { dut =>

@@ -72,42 +72,11 @@ class EvuVectorBackendIO(p: EvuParams, unifiedCommands: Boolean) extends Bundle 
   * are remapped into one HBL2 source-ID namespace in both modes.
   */
 class EvuVectorBackend(p: EvuParams, unifiedCommands: Boolean = false)(implicit xsParameters: Parameters) extends Module {
-  private val saturnParams = VectorParams.lgvParams.copy(
-    vatSz = if (unifiedCommands) log2Ceil(p.commandDepth) else VectorParams.lgvParams.vatSz,
-    externalCommandTags = unifiedCommands,
-    vdqEntries = p.dispatchDepth,
-    // LoadOrderBuffer requires the in-flight queue to cover the response
-    // ROB. The EVU HBL2 tag budget is only the outstanding-request limit, so
-    // it may be smaller than the response bookkeeping depth.
-    vlifqEntries = p.loadResponseDepth max p.maxMemOutstanding,
-    vsifqEntries = p.maxMemOutstanding,
-    vlrobEntries = p.loadResponseDepth,
-    vlissqEntries = p.loadIssueDepth,
-    vsissqEntries = p.storeIssueDepth,
-    vxissqEntries = p.executeIssueDepth,
-    vpissqEntries = p.specialIssueDepth,
-    // Reservation groups match the physical banks in each 64-bit lane.
-    // Read arbitration and write reservations must use the same mapping.
-    vrfBanking = p.vrfBanks,
+  private val saturnParams = EvuSaturnParams.vectorParams(
+    p,
+    unifiedCommands,
     debugVrf = p.enableDifftest,
-    diagnosticCounters = p.enableDifftest,
-    externalConversionOperands = true,
-    enableChaining = true,
-    enableOOO = true,
-    pipelinedVatClear = true,
-    issStructure = if (p.splitFpIssue) xiangshan.evu.common.VectorIssueStructure.SplitFP else VectorParams.lgvParams.issStructure,
-    reductionContexts = p.reductionContexts,
-    fmaOrdinaryContexts = p.fmaOrdinaryContexts,
-    parallelFp32Div = p.parallelFp32Div,
-    interleaveReductions = p.interleaveReductions,
-    fp32MinMaxTree = p.fp32MinMaxTree,
-    singleGroupMinMax = p.singleGroupMinMax,
-    alignedSlide = p.alignedSlide,
-    singleGroupSlide = p.singleGroupSlide,
-    crossInstructionPrefetch = p.crossInstructionPrefetch,
-    slidePrefetch = p.slidePrefetch,
-    extendedResultForwarding = p.extendedResultForwarding,
-    shortResultForwarding = p.shortResultForwarding
+    diagnosticCounters = p.enableDifftest
   )
   private implicit val saturnP: Parameters = EvuVectorParameters(
     xsParameters,

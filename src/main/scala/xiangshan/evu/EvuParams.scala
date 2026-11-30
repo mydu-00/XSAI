@@ -25,7 +25,6 @@ case class EvuParams(
     maxMemOutstanding:  Int = 8,
     memoryCommandDepth: Int = 4,
     commandDepth:       Int = 32,
-    completionDepth:    Int = 16, // Legacy constructor compatibility; Top has no completion FIFO.
     egChaining: Boolean = true,
     vmuLineCoalescing: Boolean = true,
     splitFpIssue: Boolean = true,
@@ -64,7 +63,7 @@ case class EvuParams(
   require(loadResponseDepth >= maxMemOutstanding)
   // VMU line transactions are remapped onto the HBL2 source pool.
   require(maxMemOutstanding >= 8 && (maxMemOutstanding & (maxMemOutstanding - 1)) == 0)
-  require(commandDepth > 0 && completionDepth > 0)
+  require(commandDepth > 0)
   require(memoryCommandDepth >= 1 && memoryCommandDepth <= 4 && memoryCommandDepth <= commandDepth)
   require(commandDepth <= 32 && (commandDepth & (commandDepth - 1)) == 0,
     "EVU job IDs must fit the Saturn VAT space and wrap at a power of two")

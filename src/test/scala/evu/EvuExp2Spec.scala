@@ -42,9 +42,6 @@ class EvuExp2PipeHarness(implicit p: Parameters) extends CoreModule()(p) with Ha
   unit.io.iss.bits.tail := true.B
   unit.io.iter_write.ready := true.B
   unit.io.scalar_write.ready := true.B
-  unit.io.shared_fp_req.ready := true.B
-  unit.io.shared_fp_resp.valid := false.B
-  unit.io.shared_fp_resp.bits := 0.U.asTypeOf(unit.io.shared_fp_resp.bits)
   io.result := unit.io.pipe_write
   io.flags := unit.io.tagged_fflags(0)
   io.completed := unit.io.completed

@@ -83,8 +83,13 @@ object EvuFuMain {
           case _: IterativeFunctionalUnit       => 0
         }
         sidebands = fu match {
-          case f: FPFMAPipe if f.blockPort => Seq("toPack_valid", "toPack_bits", "fromPack")
-          case f: FPLowPrecisionFU if f.packInput.nonEmpty => Seq("packInput_valid", "packInput_bits", "packResult")
+          case f: FPFMAPipe if f.blockPort => Seq("toPack_valid", "toPack_bits_product",
+            "toPack_bits_destinationEg", "toPack_bits_slot", "toPack_bits_productFlags", "fromPack_valid",
+            "fromPack_bits_packed", "fromPack_bits_destinationEg", "fromPack_bits_slot", "fromPack_bits_fflags")
+          case f: FPLowPrecisionFU if f.packInput.nonEmpty => Seq("packInput_valid", "packInput_bits_product",
+            "packInput_bits_destinationEg", "packInput_bits_slot", "packInput_bits_productFlags",
+            "packResult_valid", "packResult_bits_packed", "packResult_bits_destinationEg",
+            "packResult_bits_slot", "packResult_bits_fflags")
           case _ => Nil
         }
         fu

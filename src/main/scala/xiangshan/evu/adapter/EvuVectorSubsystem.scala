@@ -3,7 +3,7 @@ package xiangshan.evu.adapter
 import chisel3._
 import chisel3.util._
 import org.chipsalliance.cde.config.Parameters
-import freechips.rocketchip.tile.{CoreModule, FPResult}
+import freechips.rocketchip.tile.CoreModule
 import xiangshan.evu.backend.{VectorBackend, VrfPerf}
 import xiangshan.evu.common._
 import xiangshan.evu.frontend.VectorDispatcher
@@ -86,12 +86,6 @@ class EvuVectorSubsystem(implicit p: Parameters)
   vmu.io.scalar_check.addr := 0.U
   vmu.io.scalar_check.size := 0.U
   vmu.io.scalar_check.store := false.B
-
-  // The vendored configuration uses Saturn's vector-local FP units. The old
-  // Rocket shared-FPU path remains quiescent at this boundary.
-  backend.io.fp_req.ready := true.B
-  backend.io.fp_resp.valid := false.B
-  backend.io.fp_resp.bits := 0.U.asTypeOf(new FPResult)
 
   scalarArbiter.io.in(0) <> backend.io.scalar_resp
   scalarArbiter.io.in(1) <> dispatcher.io.scalar_resp

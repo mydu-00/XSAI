@@ -23,8 +23,6 @@ class EvuMinMaxPipeHarness(implicit parameters: Parameters) extends Module {
   unit.io.iss <> io.issue
   unit.io.iter_write.ready := true.B
   unit.io.scalar_write.ready := true.B
-  unit.io.shared_fp_req.ready := true.B
-  unit.io.shared_fp_resp := 0.U.asTypeOf(unit.io.shared_fp_resp)
   io.write := unit.io.pipe_write
   io.flags := unit.io.tagged_fflags(0)
   io.completed := unit.io.completed

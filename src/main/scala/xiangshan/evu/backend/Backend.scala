@@ -30,9 +30,6 @@ class VectorBackend(implicit p: Parameters) extends CoreModule()(p) with HasVect
     val set_vxsat = Output(Bool())
     val set_fflags = Output(Valid(UInt(5.W)))
 
-    val fp_req = Decoupled(new FPInput())
-    val fp_resp = Flipped(Valid(new FPResult()))
-
     val vat_tail = Input(UInt(vParams.vatSz.W))
     val vat_head = Input(UInt(vParams.vatSz.W))
     val reportHead = Option.when(vParams.externalCommandTags && vParams.diagnosticCounters)(
@@ -147,18 +144,6 @@ class VectorBackend(implicit p: Parameters) extends CoreModule()(p) with HasVect
   }
   val pendingWrites = Wire(Vec(vParams.vrfBanking, Valid(new VectorWriteHazard)))
   require(contextsByFu.size == flat_vxus.size)
-
-  io.fp_req.valid := false.B
-  io.fp_req.bits := DontCare
-  vxus.foreach(_.foreach(_.io.shared_fp_req := DontCare))
-  vxus.foreach(_.foreach(_.io.shared_fp_resp := DontCare))
-
-  val shared_fp_vxu = vxus.flatten.filter(_.hasSharedFPUnits)
-  require(shared_fp_vxu.size <= 1)
-  shared_fp_vxu.headOption.foreach { vxu =>
-    io.fp_req <> vxu.io.shared_fp_req
-    vxu.io.shared_fp_resp <> io.fp_resp
-  }
 
   case class IssueGroup(
     issq: IssueQueue,

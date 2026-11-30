@@ -48,21 +48,12 @@ class ExecutionUnit(genFUs: Seq[FunctionalUnitFactory], desc: String)(implicit p
 
     val pipe_hazards = Output(Vec(maxPipeDepth, Valid(new PipeHazard(maxPipeDepth))))
 
-    val shared_fp_req = Decoupled(new FPInput())
-    val shared_fp_resp = Flipped(Valid(new FPResult()))
-
     val set_vxsat = Output(Bool())
     val set_fflags = Output(Valid(UInt(5.W)))
     val tagged_vxsat = Output(Vec(nFUs, Valid(UInt(vParams.vatSz.W))))
     val tagged_fflags = Output(Vec(nFUs, Valid(new VectorFPFlags)))
     val busy = Output(Bool())
   })
-
-  // XSAI EVU integration does not instantiate Saturn shared scalar FP units.
-  // Keep the port quiescent so the vector backend remains self-contained.
-  val hasSharedFPUnits = false
-  io.shared_fp_req.valid := false.B
-  io.shared_fp_req.bits := DontCare
 
   val stalls = fus.map(_.io.stall)
   when (io.iss.valid) { assert(PopCount(io.iss.bits.fu_sel) <= 1.U) }

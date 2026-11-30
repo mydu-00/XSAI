@@ -1,46 +1,17 @@
 package xiangshan.evu.area
 
-import chisel3.util.log2Ceil
-import xiangshan.evu.EvuParams
-import xiangshan.evu.common.{VectorIssueStructure, VectorParams}
+import xiangshan.evu.{EvuParams, EvuSaturnParams}
+import xiangshan.evu.common.VectorParams
 
 /** Shared export configuration matching EvuTop's unified-command backend. */
 object EvuSynthesisConfig {
   val revision = "production_div2_amax_v2"
 
-  def vectorParams(ep: EvuParams): VectorParams = VectorParams.lgvParams.copy(
-    dLen = ep.dlenBits,
-    mLen = ep.mlenBits,
-    vatSz = log2Ceil(ep.commandDepth),
-    externalCommandTags = true,
-    vdqEntries = ep.dispatchDepth,
-    vlifqEntries = ep.loadResponseDepth max ep.maxMemOutstanding,
-    vsifqEntries = ep.maxMemOutstanding,
-    vlrobEntries = ep.loadResponseDepth,
-    vlissqEntries = ep.loadIssueDepth,
-    vsissqEntries = ep.storeIssueDepth,
-    vxissqEntries = ep.executeIssueDepth,
-    vpissqEntries = ep.specialIssueDepth,
-    vrfBanking = ep.vrfBanks,
+  def vectorParams(ep: EvuParams): VectorParams = EvuSaturnParams.vectorParams(
+    ep,
+    unifiedCommands = true,
     debugVrf = false,
-    diagnosticCounters = false,
-    externalConversionOperands = true,
-    enableChaining = true,
-    enableOOO = true,
-    pipelinedVatClear = true,
-    issStructure = if (ep.splitFpIssue) VectorIssueStructure.SplitFP else VectorParams.lgvParams.issStructure,
-    reductionContexts = ep.reductionContexts,
-    fmaOrdinaryContexts = ep.fmaOrdinaryContexts,
-    parallelFp32Div = ep.parallelFp32Div,
-    interleaveReductions = ep.interleaveReductions,
-    fp32MinMaxTree = ep.fp32MinMaxTree,
-    singleGroupMinMax = ep.singleGroupMinMax,
-    alignedSlide = ep.alignedSlide,
-    singleGroupSlide = ep.singleGroupSlide,
-    crossInstructionPrefetch = ep.crossInstructionPrefetch,
-    slidePrefetch = ep.slidePrefetch,
-    extendedResultForwarding = ep.extendedResultForwarding,
-    shortResultForwarding = ep.shortResultForwarding
+    diagnosticCounters = false
   )
 
   def manifest(ep: EvuParams, vp: VectorParams): ujson.Obj = ujson.Obj(

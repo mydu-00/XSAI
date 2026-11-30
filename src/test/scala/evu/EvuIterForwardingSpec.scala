@@ -40,8 +40,6 @@ class EvuIterForwardingHarness(implicit parameters: Parameters) extends Module {
   unit.io.iss.bits.wvd_eg := 8.U
   unit.io.iter_write.ready := io.ready
   unit.io.scalar_write.ready := true.B
-  unit.io.shared_fp_req.ready := true.B
-  unit.io.shared_fp_resp := 0.U.asTypeOf(unit.io.shared_fp_resp)
   val forwarding = Module(new VectorResultForwarding(1, 1, 0))
   forwarding.io.tail := 0.U
   forwarding.io.results(0).valid := unit.io.iter_write.valid && unit.io.iterWriteForwardable
