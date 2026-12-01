@@ -352,12 +352,6 @@ writes to other 16-byte quarters; operands and writeback reservations must
 be available. This is a diagnostic subset, not an additional saving. None
 of these counters changes issue order or removes a dependency.
 
-## CVT extension integration
+## Low-precision conversions
 
-The [CVT extension specification](docs/cvt-extension/README.md) describes the
-YunSuan conversion provider and twelve additional directions alongside the six
-legacy commands. See its implementation and validation status before use.
-
-Archived L/R/B/Q diagnostic logs can still be analyzed with
-`python3 software/evu/scripts/summarize_rmsnorm_tile_diag.py LOG_DIR`
-(add `--no-trace` for logs without command traces).
+[evu_intrinsics.h](include/evu_intrinsics.h) exposes the 18 conversion instructions.
