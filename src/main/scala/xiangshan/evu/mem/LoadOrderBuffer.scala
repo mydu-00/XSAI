@@ -20,8 +20,7 @@ object AgePriorityEncoder
 }
 
 class LoadOrderBuffer(nEntries: Int, nRobEntries: Int)(implicit p: Parameters) extends CoreModule()(p) with HasVectorParams {
-  require(nEntries > 0, "Queue must have non-negative number of entries")
-  require(nRobEntries <= nEntries)
+  require(nEntries > 0 && nRobEntries > 0, "LOAD queues must have positive depths")
 
   val tagBits = log2Ceil(nEntries)
   val io = IO(new Bundle {
@@ -43,15 +42,13 @@ class LoadOrderBuffer(nEntries: Int, nRobEntries: Int)(implicit p: Parameters) e
 
   val valids = RegInit(VecInit.fill(nEntries)(false.B))
   val entries = Reg(Vec(nEntries, new IFQEntry))
-  val rob_idxs = Reg(Vec(nEntries, UInt(log2Ceil(nRobEntries).W)))
+  val robIdxs = Option.when(!simpleRob)(Reg(Vec(nEntries, UInt(log2Ceil(nRobEntries).max(1).W))))
+  val reserved = Option.when(!simpleRob)(RegInit(0.U(nRobEntries.W)))
   val rob = Reg(Vec(nRobEntries, UInt(mLen.W)))
-  val rob_valids = RegInit(VecInit.fill(nRobEntries)(false.B))
 
   val enq_ptr = Counter(nEntries)
   val deq_ptr = Counter(nEntries)
   val maybe_full = RegInit(false.B)
-  val rob_full = rob_valids.andR && (!simpleRob).B
-  val rob_next = PriorityEncoder(~rob_valids)
   val ptr_match = enq_ptr.value === deq_ptr.value
   val empty = ptr_match && !maybe_full
   val full = ptr_match && maybe_full
@@ -67,31 +64,36 @@ class LoadOrderBuffer(nEntries: Int, nRobEntries: Int)(implicit p: Parameters) e
 
   io.deq.valid := !empty && (valids(deq_ptr.value) || (io.push.fire && io.push.bits.tag === deq_ptr.value))
   io.deq.bits := entries(deq_ptr.value)
-  val rob_deq_idx = if (simpleRob) deq_ptr.value else rob_idxs(deq_ptr.value)
+  val rob_deq_idx = robIdxs.map(_(deq_ptr.value)).getOrElse(deq_ptr.value)
   io.deq_data := Mux(valids(deq_ptr.value), rob(rob_deq_idx), io.push.bits.data)
 
-  val push_bypass = deq_ptr.value === io.push.bits.tag && io.deq.ready
-  io.push.ready := !rob_full || push_bypass
+  for ((indices, allocated) <- robIdxs.zip(reserved)) {
+    // Every unmasked request owns space before it can return out of order.
+    val released = Mux(io.deq.fire && !io.deq.bits.masked, UIntToOH(rob_deq_idx, nRobEntries), 0.U)
+    // Admission uses registered credits: a bypassed response may itself depend
+    // on VMU request arbitration. Feed returned credits back on the next cycle.
+    val free = ~allocated
+    val next = PriorityEncoder(free)
+    io.reserve.valid := !full && (io.entry.masked || free.orR)
+    val allocate = io.reserve.fire && !io.entry.masked
+    when(allocate) { indices(enq_ptr.value) := next }
+    allocated := (allocated & ~released) | Mux(allocate, UIntToOH(next, nRobEntries), 0.U)
+  }
 
-  val rob_push_idx = if (simpleRob) io.push.bits.tag else rob_next
+  val push_bypass = !empty && deq_ptr.value === io.push.bits.tag && io.deq.ready
+  io.push.ready := true.B
+  val rob_push_idx = robIdxs.map(_(io.push.bits.tag)).getOrElse(io.push.bits.tag)
   when (io.push.fire && !push_bypass) {
-    assert(!rob_full)
     valids(io.push.bits.tag) := true.B
-    rob_idxs(io.push.bits.tag) := rob_next
-    rob_valids(rob_push_idx) := true.B
     rob(rob_push_idx) := io.push.bits.data
   }
 
   when (io.deq.fire) {
     deq_ptr.inc()
     valids(deq_ptr.value) := false.B
-    when (valids(deq_ptr.value) && !entries(deq_ptr.value).masked) {
-      rob_valids(rob_deq_idx) := false.B
-    }
   }
 
-  // Responses are backpressured instead of dropped and replayed. Keep this
-  // legacy port tied off so the request-side structure remains unchanged.
+  // Reserved data slots accept every response without replay.
   io.replay_liq_id := 0.U
   io.replay.valid := false.B
   io.replay.bits := DontCare

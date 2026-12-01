@@ -122,6 +122,22 @@ class EvuSynchronousVrfSpec extends AnyFlatSpec with ChiselScalatestTester {
           if (accepted.contains(i)) ports(i).resp.bits.expect((if (i == 2) 0x222 else 0x444).U)
         }
 
+        // The losing row inside a single first-level xbar still counts.
+        val conflicts = dut.io.perf.bankConflicts.peek().litValue
+        ports(0).req.bits.eg.poke(3.U)
+        ports(1).req.bits.eg.poke(19.U)
+        for (port <- ports.take(2)) port.req.valid.poke(true.B)
+        dut.clock.step()
+        dut.io.perf.bankConflicts.expect((conflicts + 1).U)
+        write.valid.poke(true.B)
+        dut.clock.step()
+        dut.io.perf.bankConflicts.expect((conflicts + 1).U)
+        write.valid.poke(false.B)
+        ports(1).req.bits.eg.poke(3.U)
+        dut.clock.step()
+        dut.io.perf.bankConflicts.expect((conflicts + 1).U)
+        ports(1).req.valid.poke(false.B)
+
         dut.clock.step()
         ports(0).req.valid.poke(true.B)
         dut.clock.step()
@@ -135,10 +151,12 @@ class EvuSynchronousVrfSpec extends AnyFlatSpec with ChiselScalatestTester {
 
   it should "acknowledge only live matching requests and discard responses on reset" in {
     implicit val p: Parameters = parameters
-    test(new RegisterReadCollector).withAnnotations(Seq(TreadleBackendAnnotation)) { dut =>
+    test(new RegisterReadCollector(writePorts = 1, hasPrefetch = false)).withAnnotations(Seq(TreadleBackendAnnotation)) { dut =>
       dut.io.bypass.poke(false.B)
       dut.io.client.req.valid.poke(false.B)
-      dut.io.prefetch.valid.poke(false.B)
+      dut.io.invalidate(0).valid.poke(false.B)
+      dut.io.invalidate(0).bits.poke(4.U)
+      dut.io.prefetch.valid.poke(true.B) // demand-only port cannot issue hints
       dut.io.prefetch.bits.eg.poke(0.U)
       dut.io.prefetch.bits.oldest.poke(false.B)
       dut.io.prefetch.bits.lastOperand.poke(false.B)
@@ -147,6 +165,7 @@ class EvuSynchronousVrfSpec extends AnyFlatSpec with ChiselScalatestTester {
       dut.io.memory.req.ready.poke(true.B)
       dut.io.memory.resp.valid.poke(false.B)
       dut.io.memory.resp.bits.poke(0x111.U)
+      dut.io.memory.req.valid.expect(false.B)
       dut.io.client.req.bits.eg.poke(3.U)
       dut.io.client.req.valid.poke(true.B)
       dut.io.client.req.ready.expect(false.B)
@@ -173,6 +192,12 @@ class EvuSynchronousVrfSpec extends AnyFlatSpec with ChiselScalatestTester {
       dut.io.memory.req.valid.expect(true.B)
       dut.clock.step()
       dut.io.memory.resp.valid.poke(true.B)
+      dut.io.invalidate(0).valid.poke(true.B)
+      dut.io.client.req.ready.expect(false.B) // discard stale data, retry the same EG
+      dut.io.memory.req.valid.expect(true.B)
+      dut.io.memory.req.bits.eg.expect(4.U)
+      dut.clock.step()
+      dut.io.invalidate(0).valid.poke(false.B)
       dut.io.memory.resp.bits.poke(0x222.U)
       dut.io.client.req.ready.expect(true.B)
       dut.io.client.resp.expect(0x222.U)

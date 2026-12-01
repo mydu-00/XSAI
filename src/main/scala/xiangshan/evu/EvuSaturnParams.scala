@@ -16,8 +16,7 @@ object EvuSaturnParams {
     vatSz = if (unifiedCommands) log2Ceil(ep.commandDepth) else VectorParams.lgvParams.vatSz,
     externalCommandTags = unifiedCommands,
     vdqEntries = ep.dispatchDepth,
-    // LoadOrderBuffer needs the in-flight queue to cover the response ROB.
-    vlifqEntries = ep.loadResponseDepth max ep.maxMemOutstanding,
+    vlifqEntries = ep.loadInflightDepth,
     vsifqEntries = ep.maxMemOutstanding,
     vlrobEntries = ep.loadResponseDepth,
     vlissqEntries = ep.loadIssueDepth,

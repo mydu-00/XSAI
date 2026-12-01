@@ -49,6 +49,7 @@ class VectorResultForwarding(sources: Int, readers: Int, nWriters: Int,
     val invalidate = Input(Vec(invalidationPorts, Valid(UInt(log2Ceil(egsTotal).W))))
     val out = Output(Vec(readers, Valid(UInt(dLen.W))))
     val newerWriter = Output(Vec(readers, Bool()))
+    val youngestWriter = Output(Vec(readers, Valid(UInt(vParams.vatSz.W))))
   })
   val recent = if (retainCycles > 0 && sources > 0) {
     val data = Reg(Vec(sources, new RetainedVectorForwardResult))
@@ -79,38 +80,62 @@ class VectorResultForwarding(sources: Int, readers: Int, nWriters: Int,
     }
   } else Seq.empty
   val results = io.results.toSeq ++ recent
-  if (sources == 0) {
-    io.out := 0.U.asTypeOf(io.out)
-    io.newerWriter := 0.U.asTypeOf(io.newerWriter)
-  } else for (r <- 0 until readers) {
+
+  private def reduceTree[T](leaves: Seq[T])(choose: (T, T) => T): T = {
+    if (leaves.size == 1) leaves.head
+    else {
+      val (left, right) = leaves.splitAt(leaves.size / 2)
+      choose(reduceTree(left)(choose), reduceTree(right)(choose))
+    }
+  }
+
+  // VATs are ordered from the queue tail, with subtraction wrapping at vatSz.
+  val resultAges = results.map(_.bits.vat - io.tail)
+  val writerAges = io.writers.map(_.bits.vat - io.tail)
+  val usableResults = results.map { result =>
+    result.valid && (if (partial) result.bits.mask.orR else result.bits.mask.andR)
+  }
+  for (r <- 0 until readers) {
     val read = io.reads(r)
-    val matches = results.map { result =>
-      result.valid && (if (partial) result.bits.mask.orR else result.bits.mask.andR) &&
-        result.bits.eg === read.bits.eg &&
-        cqOlder(result.bits.vat, read.bits.vat, io.tail)
+    val readAge = read.bits.vat - io.tail
+    val writers = io.writers.zip(writerAges).map { case (writer, age) =>
+      (writer.valid && writer.bits.writes(read.bits.eg) && age < readAge, age)
     }
-    val covered = results.map { result =>
-      if (partial) read.bits.mask.orR && (result.bits.mask & read.bits.mask) === read.bits.mask
-      else result.bits.mask.andR
+    val (hasWriter, writerAge) = if (nWriters == 0) (false.B, 0.U(vParams.vatSz.W))
+      else reduceTree(writers) { case ((leftValid, leftAge), (rightValid, rightAge)) =>
+        (leftValid || rightValid, Mux(rightValid && (!leftValid || rightAge > leftAge), rightAge, leftAge))
+      }
+    io.youngestWriter(r).valid := hasWriter
+    io.youngestWriter(r).bits := writerAge
+
+    if (sources == 0) {
+      io.out(r) := 0.U.asTypeOf(io.out(r))
+      io.newerWriter(r) := false.B
+    } else {
+      val matches = results.indices.map { i =>
+        usableResults(i) && results(i).bits.eg === read.bits.eg && resultAges(i) < readAge
+      }
+      val indexWidth = log2Ceil(results.size).max(1)
+      val (found, age, index) = reduceTree(results.indices.map(i => (matches(i), resultAges(i), i.U(indexWidth.W)))) {
+        case ((leftValid, leftAge, leftIndex), (rightValid, rightAge, rightIndex)) =>
+          // Keeping the left candidate on ties preserves the original source priority.
+          val takeRight = rightValid && (!leftValid || rightAge > leftAge)
+          (leftValid || rightValid, Mux(takeRight, rightAge, leftAge), Mux(takeRight, rightIndex, leftIndex))
+      }
+      val selected = UIntToOH(index, results.size)
+      val covered = if (partial) {
+        val resultMask = Mux1H(selected, results.map(_.bits.mask))
+        read.bits.mask.orR && (resultMask & read.bits.mask) === read.bits.mask
+      } else true.B
+      val canForward = found && covered && !(hasWriter && age < writerAge)
+      val data = Mux1H(selected, results.map(_.bits.data))
+      io.out(r).valid := read.valid && canForward && !reset.asBool
+      io.out(r).bits := Mux(canForward, if (partial) data & read.bits.mask else data, 0.U)
+
+      // This diagnostic includes intervening writers for older matching results,
+      // even if the youngest matching result can still forward.
+      val blocked = matches.indices.map(i => matches(i) && resultAges(i) < writerAge)
+      io.newerWriter(r) := read.valid && hasWriter && VecInit(blocked).asUInt.orR
     }
-    val blocked = results.map { result =>
-      io.writers.map { writer =>
-        writer.valid && writer.bits.writes(read.bits.eg) &&
-          cqOlder(result.bits.vat, writer.bits.vat, io.tail) &&
-          cqOlder(writer.bits.vat, read.bits.vat, io.tail)
-      }.foldLeft(false.B)(_ || _)
-    }
-    val newest = results.indices.map { i =>
-      !results.indices.filter(_ != i).map { j =>
-        matches(j) && (cqOlder(results(i).bits.vat, results(j).bits.vat, io.tail) ||
-          (results(i).bits.vat === results(j).bits.vat && (j < i).B))
-      }.foldLeft(false.B)(_ || _)
-    }
-    val selected = VecInit(matches.indices.map(i => matches(i) && covered(i) && !blocked(i) && newest(i)))
-    io.out(r).valid := read.valid && selected.asUInt.orR && !reset.asBool
-    io.out(r).bits := Mux1H(selected, results.map(_.bits.data)) &
-      (if (partial) read.bits.mask else ~0.U(dLen.W))
-    io.newerWriter(r) := read.valid && VecInit(matches.indices.map(i => matches(i) && blocked(i))).asUInt.orR
-    when(io.out(r).valid) { assert(PopCount(selected) === 1.U, "ambiguous vector producer") }
   }
 }

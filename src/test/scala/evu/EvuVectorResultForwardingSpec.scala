@@ -63,6 +63,11 @@ class EvuVectorResultForwardingSpec extends AnyFlatSpec with ChiselScalatestTest
       dut.io.writers(0).valid.poke(true.B)
       dut.io.out(0).valid.expect(false.B)
       dut.io.newerWriter(0).expect(true.B)
+      dut.io.writers(0).bits.vat.poke(31.U)
+      dut.io.youngestWriter(0).valid.expect(true.B)
+      dut.io.youngestWriter(0).bits.expect(3.U)
+      dut.io.out(0).bits.expect("h5678".U)
+      dut.io.newerWriter(0).expect(true.B) // The older matching result is blocked.
       dut.io.writers(0).bits.vat.poke(29.U)
       dut.io.out(0).valid.expect(true.B)
       dut.io.writers(0).bits.vat.poke(3.U)

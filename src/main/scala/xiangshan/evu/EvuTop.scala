@@ -267,7 +267,9 @@ class EvuTopImp(outer: EvuTop)(implicit p: Parameters) extends LazyModuleImp(out
   // Keep physical tag ownership separate from logical VMU requests, including
   // cancellation acknowledgements after the line adapter drains a flush.
   val tagRouter = Module(new EvuMemoryTagRouter(ep))
-  val lineAdapter = Module(new EvuHbl2LineAdapter(ep))
+  // VMU beats are MLEN-aligned and divide a cache line. With coalescing, all
+  // requests leaving the coalescer are full physical Gets or preserved Puts.
+  val lineAdapter = Module(new EvuHbl2LineAdapter(ep, alignedOnly = ep.vmuLineCoalescing))
   val vmuLines = Module(new EvuVmuLineCoalescer(ep))
   vmuLines.io.flush := io.flush
   vmuLines.io.storePending := vectorBackend.io.memoryStorePending

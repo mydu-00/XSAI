@@ -36,17 +36,22 @@ CASE_SETS["1"] = {("fused_nvfp4", "row_major")}
 FIELDS = re.compile(r"(\w+)=([^\s]+)")
 
 
-def summarize(text):
-    headers = re.findall(r"\[RN\] config [^\r\n]*", text)
-    if len(headers) != 1:
-        raise ValueError("expected exactly one run header; summarize each run separately")
-    header = dict(FIELDS.findall(headers[0]))
+def parse_header(line):
+    if line.startswith("[RN] config 4x512 "):
+        match = re.fullmatch(r"\[RN\] config 4x512 (fp32|bf16/fp32) n=([1-9][0-9]*) "
+                             r"(?:block64_pack16|overlap) a=([0-9a-f]{8}) eps=([0-9a-f]{8})", line)
+        if not match:
+            raise ValueError("invalid compact fused RMSNorm header")
+        precision, samples, alpha, eps = match.groups()
+        return dict(rows="4", cols="512", cases="1", samples=samples,
+                    input="fp32" if precision == "fp32" else "bf16_rounded_fp32",
+                    alpha_bits=alpha, eps_bits=eps, workload="rmsnorm_nvfp4_evu", quantization="evu")
+    header = dict(FIELDS.findall(line))
     shape = header.get("rows"), header.get("cols")
     tile = shape == ("128", "64")
     if (shape not in (("4", "512"), ("128", "64")) or header.get("cases") not in CASE_SETS or
             tile and header["cases"] != "1"):
         raise ValueError("unexpected benchmark shape or case count")
-    expected = CASE_SETS[header["cases"]]
     profile, format_version = ("fused_tile128x64_row_major", "12") if tile else ("fused_row_major", "11")
     if header["cases"] == "1" and (header.get("profile") != profile or
                                     header.get("format") != format_version or header.get("oracle_dlen") != "512"):
@@ -81,6 +86,16 @@ def summarize(text):
                  header.get("quant_schedule") != "batch_rows4" or header.get("row_batch") != "4" or
                  header.get("quant_banked") not in ("0", "1")):
         raise ValueError("format 12 requires e32/VL16 quantization in four-row batches")
+    return header
+
+
+def summarize(text):
+    headers = re.findall(r"\[RN\] config [^\r\n]*", text)
+    if len(headers) != 1:
+        raise ValueError("expected exactly one run header; summarize each run separately")
+    header = parse_header(headers[0])
+    expected = CASE_SETS[header["cases"]]
+    samples = int(header["samples"])
     if "[RN] PASS" not in text or "HIT GOOD TRAP" not in text:
         raise ValueError("require both [RN] PASS and emulator HIT GOOD TRAP")
     if re.search(r"\[RN\] FAIL|HIT BAD TRAP|ABORT|Assertion.*failed|Assertion fail", text):

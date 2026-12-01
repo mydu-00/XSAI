@@ -6,6 +6,7 @@ import org.chipsalliance.cde.config._
 import freechips.rocketchip.tile.{CoreBundle, CoreModule}
 import freechips.rocketchip.util._
 import xiangshan.evu.common._
+import utility.{PerfCounterOptionsKey, XSPerfLevel, XSPerfReference}
 import utility.sram.SRAMTemplate
 
 // A request accepted in cycle N returns in cycle N+1, without response backpressure.
@@ -16,7 +17,8 @@ class SramReadIO(implicit p: Parameters) extends CoreBundle()(p) with HasVectorP
 }
 
 // Legacy clients consume data on req.fire; acknowledge only the matching response.
-class RegisterReadCollector(writePorts: Int = 0)(implicit p: Parameters) extends CoreModule()(p) with HasVectorParams {
+class RegisterReadCollector(writePorts: Int = 0, hasPrefetch: Boolean = true)(implicit p: Parameters)
+    extends CoreModule()(p) with HasVectorParams {
   val io = IO(new Bundle {
     val client = Flipped(new VectorReadIO)
     val memory = new SramReadIO
@@ -27,6 +29,7 @@ class RegisterReadCollector(writePorts: Int = 0)(implicit p: Parameters) extends
     val grantWait = Output(Bool())
     val responseWait = Output(Bool())
     val prefetchUsed = Output(Bool())
+    val bufferedPrefetchUsed = Output(Bool())
     val prefetchDiscarded = Output(Bool())
     val demandPrefetchWait = Output(Bool())
     val held = Output(Bool())
@@ -34,29 +37,34 @@ class RegisterReadCollector(writePorts: Int = 0)(implicit p: Parameters) extends
 
   val pending = RegInit(false.B)
   val requestedEg = Reg(UInt(log2Ceil(egsTotal).W))
-  val speculative = RegInit(false.B)
-  val buffered = RegInit(false.B)
+  val speculativeReg = Option.when(hasPrefetch)(RegInit(false.B))
+  val bufferedReg = Option.when(hasPrefetch)(RegInit(false.B))
+  val speculative = speculativeReg.getOrElse(false.B)
+  val buffered = bufferedReg.getOrElse(false.B)
   val invalidated = RegInit(false.B)
-  val data = Reg(UInt(dLen.W))
+  val data = Option.when(hasPrefetch)(Reg(UInt(dLen.W)))
   val matches = io.client.req.bits.eg === requestedEg
   val rewritten = io.invalidate.map(w => w.valid && w.bits === requestedEg).foldLeft(false.B)(_ || _)
   val obsolete = invalidated || rewritten || (io.bypass && matches)
   val available = pending && (buffered || io.memory.resp.valid)
   io.client.req.ready := available && matches && io.client.req.valid && !obsolete && !reset.asBool
-  io.client.resp := Mux(buffered, data, io.memory.resp.bits)
+  io.client.resp := data.map(d => Mux(buffered, d, io.memory.resp.bits)).getOrElse(io.memory.resp.bits)
   val discard = available && !io.client.req.fire &&
     (obsolete || (!speculative && !io.client.req.valid) || (io.client.req.valid && !matches))
   io.held := available && !io.client.req.fire && !discard
   val canIssue = !pending || io.client.req.fire || discard
   val demand = io.client.req.valid && !io.client.req.fire
-  val bypassesHint = io.bypass && io.prefetch.bits.eg === io.client.req.bits.eg
-  val usePrefetch = io.prefetch.valid && !demand && !bypassesHint
+  val usePrefetch = if (hasPrefetch) {
+    val bypassesHint = io.bypass && io.prefetch.bits.eg === io.client.req.bits.eg
+    io.prefetch.valid && !demand && !bypassesHint
+  } else false.B
   io.memory.req.valid := canIssue &&
     (usePrefetch || demand) && !reset.asBool
-  io.memory.req.bits := Mux(usePrefetch, io.prefetch.bits, io.client.req.bits)
+  io.memory.req.bits := (if (hasPrefetch) Mux(usePrefetch, io.prefetch.bits, io.client.req.bits) else io.client.req.bits)
   io.memory.speculative := usePrefetch
   io.prefetched := io.memory.req.fire && usePrefetch
   io.prefetchUsed := io.client.req.fire && speculative
+  io.bufferedPrefetchUsed := io.prefetchUsed && buffered
   io.prefetchDiscarded := discard && speculative
   io.demandPrefetchWait := io.client.req.valid && pending && speculative && !matches && !available
   val requestingClientEg = io.memory.req.bits.eg === io.client.req.bits.eg
@@ -68,19 +76,19 @@ class RegisterReadCollector(writePorts: Int = 0)(implicit p: Parameters) extends
   // An untagged SRAM response must drain before the collector can be reused.
   when (pending && obsolete) { invalidated := true.B }
   when (io.memory.resp.valid && pending && !buffered) {
-    data := io.memory.resp.bits
-    buffered := speculative && !discard && !io.client.req.fire
+    data.foreach(_ := io.memory.resp.bits)
+    bufferedReg.foreach(_ := speculative && !discard && !io.client.req.fire)
   }
   when (io.client.req.fire || discard) {
     pending := false.B
-    buffered := false.B
+    bufferedReg.foreach(_ := false.B)
     invalidated := false.B
   }
   when (io.memory.req.fire) {
     pending := true.B
     requestedEg := io.memory.req.bits.eg
-    speculative := usePrefetch
-    buffered := false.B
+    speculativeReg.foreach(_ := usePrefetch)
+    bufferedReg.foreach(_ := false.B)
     invalidated := false.B
   }
 }
@@ -89,7 +97,7 @@ class VrfReadArbiterIO(n: Int)(implicit p: Parameters) extends ArbiterIO(new Vec
   val speculative = Input(Vec(n, Bool()))
 }
 
-class OldestRRArbiter(val n: Int)(implicit p: Parameters) extends Module {
+class OldestRRArbiter(val n: Int, shareRow: Boolean = false)(implicit p: Parameters) extends Module {
   val io = IO(new VrfReadArbiterIO(n))
 
   require(n > 0)
@@ -113,7 +121,10 @@ class OldestRRArbiter(val n: Int)(implicit p: Parameters) extends Module {
   for (i <- 0 until n) {
     val selectedClass = rank(i) === bestRank
     arb.io.in(i).valid := io.in(i).valid && eligible(i) && selectedClass
-    io.in(i).ready := arb.io.in(i).ready && eligible(i) && selectedClass
+    // Only the primary winner advances RR. Every client that consumes its row
+    // fires on the external interface and clears its own age below.
+    io.in(i).ready := (if (shareRow) io.out.fire && io.in(i).bits.eg === io.out.bits.eg
+      else arb.io.in(i).ready && eligible(i) && selectedClass)
     when(!io.in(i).valid || io.speculative(i) || io.in(i).fire) {
       age(i) := 0.U
       tracked(i) := false.B
@@ -170,6 +181,13 @@ class VrfReadObservation(egBits: Int) extends Bundle {
   val scalarHit = Bool()
 }
 
+class VrfPortCounters extends Bundle {
+  val returnUsed = UInt(64.W)
+  val bufferedUsed = UInt(64.W)
+  val discarded = UInt(64.W)
+  val demandWait = UInt(64.W)
+}
+
 // Logical requests address one dLen-bit element group.
 class RegisterFileIO(
     reads: Seq[Int],
@@ -183,6 +201,9 @@ class RegisterFileIO(
     bypassPorts: Int = 0
 )(implicit p: Parameters) extends CoreBundle()(p) with HasVectorParams {
   val read = MixedVec(reads.map(rc => Vec(rc, Flipped(new VectorReadIO))))
+  // Data groups (rs1, rs2, rd), then mask groups. In RegisterAccess the first
+  // exSeqs indices in each group follow the flattened execution context order.
+  val portCounters = Option.when(vParams.diagnosticCounters)(Output(Vec(reads.sum + maskReads.sum, new VrfPortCounters)))
   val rs1Events = Option.when(vParams.diagnosticCounters)(Output(Vec(reads.head, new VrfReadObservation(log2Ceil(egsTotal)))))
   val writeProbe = Option.when(vParams.diagnosticCounters)(Output(Vec(pipeWrites, Bool())))
   val mask_read = MixedVec(maskReads.map(rc => Vec(rc, Flipped(new VectorReadIO))))
@@ -242,9 +263,10 @@ class RegisterFile(reads: Seq[Int], maskReads: Seq[Int], pipeWrites: Int, llWrit
   val scalarHits = scala.collection.mutable.ArrayBuffer.empty[Bool]
   io.rs1Events.foreach(v => v := 0.U.asTypeOf(v))
 
-  private def collect(client: VectorReadIO, memory: SramReadIO, prefetchIndex: Int = -1,
+  io.portCounters.foreach(c => c := 0.U.asTypeOf(c)) // Ports statically removed below report zero.
+  private def collect(client: VectorReadIO, memory: SramReadIO, portIndex: Int, portName: String, prefetchIndex: Int = -1,
       scalarIndex: Int = -1, bypassIndex: Int = -1, rs1Port: Int = -1): Unit = {
-    val collector = Module(new RegisterReadCollector(vParams.vrfBanking))
+    val collector = Module(new RegisterReadCollector(vParams.vrfBanking, hasPrefetch = prefetchIndex >= 0))
     collectors += collector
     val scalarHit = WireInit(false.B)
     val scalarData = WireInit(0.U(32.W))
@@ -264,6 +286,21 @@ class RegisterFile(reads: Seq[Int], maskReads: Seq[Int], pipeWrites: Int, llWrit
     client.req.ready := Mux(scalarHit, true.B, collector.io.client.req.ready)
     client.resp := Mux(scalarHit, scalarData.pad(dLen), collector.io.client.resp)
     collector.io.memory <> memory
+    io.portCounters.foreach { counters =>
+      val stat = counters(portIndex)
+      def count(field: UInt, suffix: String, event: Bool): Unit = {
+        val name = s"evu_vrf_${portName}_$suffix"
+        field := diagnosticCount(name, event.asUInt)
+        // Standalone VRF harnesses can read the same counters without an XS log sink.
+        if (p.lift(PerfCounterOptionsKey).exists(_.enablePerfPrint)) XSPerfReference(name, field, XSPerfLevel.NORMAL)
+      }
+      if (prefetchIndex >= 0) {
+        count(stat.returnUsed, "return_used", collector.io.prefetchUsed && !collector.io.bufferedPrefetchUsed)
+        count(stat.bufferedUsed, "buffered_used", collector.io.bufferedPrefetchUsed)
+        count(stat.discarded, "discarded", collector.io.prefetchDiscarded)
+      }
+      count(stat.demandWait, "demand_wait", client.req.valid && !client.req.ready)
+    }
     if (rs1Port >= 0) io.rs1Events.foreach { events =>
       val event = events(rs1Port)
       event.grant.valid := collector.io.memory.req.fire
@@ -283,6 +320,7 @@ class RegisterFile(reads: Seq[Int], maskReads: Seq[Int], pipeWrites: Int, llWrit
       vrf.io.read(group)(port).req.bits := 0.U.asTypeOf(vrf.io.read(group)(port).req.bits)
       vrf.io.read(group)(port).speculative := false.B
     } else collect(io.read(group)(port), vrf.io.read(group)(port),
+        reads.take(group).sum + port, s"read${group}_port$port",
         prefetchPorts.indexOf((group, port)), scalarPorts.indexOf((group, port)),
         bypassPorts.indexOf((group, port)), if (group == 0) port else -1)
   }
@@ -295,7 +333,7 @@ class RegisterFile(reads: Seq[Int], maskReads: Seq[Int], pipeWrites: Int, llWrit
       port.req.valid := false.B
       port.req.bits := 0.U.asTypeOf(port.req.bits)
       port.speculative := false.B
-    } else collect(client, port)
+    } else collect(client, port, reads.sum + maskReads.take(group).sum + index, s"mask${group}_port$index")
   }
   io.perf := vrf.io.perf
   val operandWait = RegInit(0.U(64.W))
@@ -529,24 +567,12 @@ class AraRegisterFile(
   // The per-bank arbiters below keep independent banks busy concurrently;
   // demand/age/final-operand priority and equal-EG sharing are local to a bank.
   for (bank <- 0 until banksPerLane) {
-    val readArb = Module(new OldestRRArbiter(requesterCount))
+    val readArb = Module(new OldestRRArbiter(requesterCount, shareRow = true))
     val readPorts = allXbars.map(_(bank))
     val readReqs = readPorts.map(_.req)
-    val ranks = readPorts.map(port => Cat(!port.speculative, port.req.bits.oldest, port.req.bits.lastOperand))
-
-    // Equal-row sharing must retain the strongest demand/age priority.
-    for (requester <- 0 until requesterCount) {
-      val req = readReqs(requester)
-      val preferredPeer = (0 until requesterCount).filter(_ != requester).map { other =>
-        readReqs(other).valid && readReqs(other).bits.eg === req.bits.eg &&
-          (ranks(other) > ranks(requester) ||
-            (ranks(other) === ranks(requester) && (other < requester).B))
-      }.foldLeft(false.B)(_ || _)
-      readArb.io.in(requester).valid := req.valid && !preferredPeer
-      readArb.io.in(requester).bits := req.bits
-      readArb.io.speculative(requester) := readPorts(requester).speculative
-
-      req.ready := readArb.io.out.fire && readArb.io.out.bits.eg === req.bits.eg
+    for ((port, i) <- readPorts.zipWithIndex) {
+      readArb.io.in(i) <> port.req
+      readArb.io.speculative(i) := port.speculative
     }
 
     val hasPipeWrite = pipeValid(bank)
@@ -573,9 +599,11 @@ class AraRegisterFile(
     }
     val logicalReads = io.read.flatMap(_.toSeq) ++ io.mask_read.flatMap(_.toSeq)
     val contenders = logicalReads.map(r => r.req.valid && bankOf(r.req.bits.eg) === bank.U)
-    val differentRows = logicalReads.indices.map { i =>
-      (0 until i).map(j => contenders(i) && contenders(j) &&
-        rowOf(logicalReads(i).req.bits.eg) =/= rowOf(logicalReads(j).req.bits.eg)).foldLeft(false.B)(_ || _)
+    // Any first-level winner is a valid reference row. Compare all original
+    // requests (including first-level losers) without loading the final winner.
+    val referenceRow = PriorityMux(readReqs.map(r => r.valid -> r.bits.eg))
+    val differentRows = logicalReads.zip(contenders).map { case (port, valid) =>
+      valid && rowOf(port.req.bits.eg) =/= referenceRow
     }.reduce(_ || _)
     bankConflict(bank) := differentRows && !hasWrite
     writeBlock(bank) := contenders.reduce(_ || _) && hasWrite

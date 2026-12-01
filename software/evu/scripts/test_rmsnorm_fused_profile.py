@@ -77,8 +77,6 @@ class FusedProfileTest(unittest.TestCase):
         self.assertEqual(re.findall(r'\bprepare\(([^)]*)\)', driver), ['FUSED_NVFP4, 0'])
         self.assertNotIn('wave4', driver)
         self.assertNotIn('check(FUSED_NVFP4', driver)
-        self.assertIn('cases=1 format=11', driver)
-        self.assertIn('profile=fused_row_major oracle_dlen=512', driver)
         self.assertIn('[RN-SAMPLE]', driver)
         self.assertIn('start_fence = fence_count - 1', driver)
         self.assertIn('end_fence = fence_count - 1', driver)

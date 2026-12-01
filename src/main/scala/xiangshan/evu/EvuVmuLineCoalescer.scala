@@ -37,7 +37,8 @@ class EvuVmuLineCoalescer(p: EvuParams, collectRmwStores: Boolean = true) extend
     val requests = Reg(Vec(n, new EvuLineMemoryRequest(p)))
     val owners = RegInit(VecInit.fill(n)(0.U(n.W)))
     val offsets = Reg(Vec(n, UInt(6.W)))
-    val faults = Reg(Vec(n, new EvuLineMemoryResponse(p)))
+    val errors = Reg(Vec(n, Bool()))
+    val faults = Reg(Vec(n, chiselTypeOf(io.memory.resp.bits.fault)))
     val passthrough = Reg(Vec(n, Bool()))
     val age = RegInit(VecInit.fill(n)(0.U(5.W)))
     val liveTags = RegInit(0.U(n.W))
@@ -89,11 +90,13 @@ class EvuVmuLineCoalescer(p: EvuParams, collectRmwStores: Boolean = true) extend
       !responseTags.orR && !draining && !io.flush
     val responseTag = Mux(bypass, PriorityEncoder(owners(busTag)), bufferedTag)
     val responseEntry = Mux(bypass, busTag, bufferedEntry)
-    val response = Mux(bypass, io.memory.resp.bits, faults(bufferedEntry))
+    val responseData = Mux(bypass, io.memory.resp.bits.data, requests(bufferedEntry).data)
     io.client.resp.valid := (responseTags.orR || bypass) && !io.flush
-    io.client.resp.bits := response
     io.client.resp.bits.tag := responseTag
-    io.client.resp.bits.data := response.data >> (offsets(responseTag) << 3)
+    io.client.resp.bits.error := Mux(bypass, io.memory.resp.bits.error, errors(bufferedEntry))
+    io.client.resp.bits.fault := Mux(bypass, io.memory.resp.bits.fault, faults(bufferedEntry))
+    io.client.resp.bits.data := Mux(requests(responseEntry).write, 0.U,
+      responseData >> (offsets(responseTag) << 3))
     val bypassFire = bypass && io.client.resp.fire
     val returnedTag = Mux(io.client.resp.fire, UIntToOH(responseTag, n), 0.U(n.W))
     liveTags := (liveTags | acceptedTag) & ~returnedTag
@@ -160,11 +163,8 @@ class EvuVmuLineCoalescer(p: EvuParams, collectRmwStores: Boolean = true) extend
       assert(states(busTag) === waiting || states(busTag) === reading, "VMU line response has no owner")
     }
     when(io.memory.resp.fire) {
-      faults(busTag) := io.memory.resp.bits
-      when(draining || io.flush) {
-        faults(busTag).error := false.B
-        faults(busTag).fault := EvuFault.None
-      }
+      errors(busTag) := !draining && !io.flush && io.memory.resp.bits.error
+      faults(busTag) := Mux(draining || io.flush, EvuFault.None, io.memory.resp.bits.fault)
       when(states(busTag) === reading && !io.memory.resp.bits.error && !draining && !io.flush) {
         // A new owner may join in the same cycle that the old line returns.
         val joining = accept && merging && index === busTag && incoming.write
@@ -175,7 +175,14 @@ class EvuVmuLineCoalescer(p: EvuParams, collectRmwStores: Boolean = true) extend
           (requests(busTag).data & ~joinBits) | (shiftedData & joinBits), requests(busTag).data)
         requests(busTag).data := (io.memory.resp.bits.data & ~byteBits) | (data & byteBits)
         states(busTag) := prepared
-      }.otherwise { states(busTag) := Mux(bypassFire, empty, responded) }
+      }.otherwise {
+        // Once the request is sent, the same line storage holds the load data
+        // for any owners that still need to consume it. Store Acks carry no data.
+        when(!requests(busTag).write && !bypassFire) {
+          requests(busTag).data := io.memory.resp.bits.data
+        }
+        states(busTag) := Mux(bypassFire, empty, responded)
+      }
     }
 
     when(draining && !states.map(_ =/= empty).reduce(_ || _) && !io.flush) { draining := false.B }
@@ -184,7 +191,9 @@ class EvuVmuLineCoalescer(p: EvuParams, collectRmwStores: Boolean = true) extend
       for (i <- 0 until n) {
         when(states(i) === collecting || states(i) === prepared) {
           states(i) := responded
-          faults(i) := 0.U.asTypeOf(faults(i))
+          errors(i) := false.B
+          faults(i) := EvuFault.None
+          when(!requests(i).write) { requests(i).data := 0.U }
         }
         when(states(i) === responded && owners(i) === 0.U) { states(i) := empty }
       }

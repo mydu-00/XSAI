@@ -20,7 +20,7 @@ class EvuRmwStoreHarness(ep: EvuParams) extends Module {
   })
   val lines = Module(new EvuVmuLineCoalescer(ep))
   val tags = Module(new EvuMemoryTagRouter(ep))
-  val adapter = Module(new EvuHbl2LineAdapter(ep))
+  val adapter = Module(new EvuHbl2LineAdapter(ep, alignedOnly = true))
   lines.io.client <> io.client
   tags.io.client <> lines.io.memory
   adapter.io.client <> tags.io.memory

@@ -41,6 +41,15 @@ def tile_log(text=None):
 
 
 class RmsnormSummaryTest(unittest.TestCase):
+    def test_short_fused_header_preserves_csv(self):
+        for samples, precision, schedule in ((1, "fp32", "block64_pack16"), (3, "bf16/fp32", "overlap")):
+            old = complete_log(samples=samples, cases=1, single=samples == 1, compact=True)
+            if precision == "bf16/fp32":
+                old = old.replace("input=fp32", "input=bf16_rounded_fp32")
+            new = (f"[RN] config 4x512 {precision} n={samples} {schedule} a=3b124925 eps=3727c5ac\r\n"
+                   + old.split("\n", 1)[1])
+            self.assertEqual(summarize(new), summarize(old))
+
     def test_tile128x64_uses_its_own_shape_and_profile(self):
         row, = summarize(tile_log())
         self.assertEqual((row['rows'], row['cols']), (128, 64))

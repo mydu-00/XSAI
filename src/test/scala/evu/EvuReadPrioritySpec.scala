@@ -6,7 +6,7 @@ import chiseltest.simulator.TreadleBackendAnnotation
 import org.chipsalliance.cde.config.Parameters
 import org.scalatest.flatspec.AnyFlatSpec
 import xiangshan.evu.adapter.EvuVectorParameters
-import xiangshan.evu.backend.{AraRegisterFile, OldestRRArbiter, RegisterReadCollector}
+import xiangshan.evu.backend.{AraRegisterFile, OldestRRArbiter, RegisterFile, RegisterReadCollector}
 import xiangshan.evu.common.VectorParams
 
 class EvuReadPrioritySpec extends AnyFlatSpec with ChiselScalatestTester {
@@ -47,6 +47,101 @@ class EvuReadPrioritySpec extends AnyFlatSpec with ChiselScalatestTester {
       dut.clock.step(5)
       dut.io.in.foreach(_.ready.expect(false.B))
     }
+  }
+
+  it should "clear a same-row follower's age and advance RR from the primary grant" in {
+    implicit val p: Parameters = parameters
+    test(new OldestRRArbiter(3, shareRow = true)).withAnnotations(Seq(TreadleBackendAnnotation)) { dut =>
+      dut.io.out.ready.poke(true.B)
+      for (i <- 0 until 3) {
+        dut.io.in(i).valid.poke((i != 2).B)
+        dut.io.in(i).bits.eg.poke((if (i == 0) 0 else 1).U)
+        dut.io.in(i).bits.oldest.poke((i != 1).B)
+        dut.io.in(i).bits.lastOperand.poke((i == 2).B)
+        dut.io.speculative(i).poke(false.B)
+      }
+      for (_ <- 0 until 7) {
+        dut.io.chosen.expect(0.U)
+        dut.io.in(1).ready.expect(false.B)
+        dut.clock.step()
+      }
+      // Port 1 is close to saturation; port 2 now wins and serves its row.
+      dut.io.in(2).valid.poke(true.B)
+      dut.io.chosen.expect(2.U)
+      dut.io.in(1).ready.expect(true.B)
+      dut.clock.step()
+      dut.io.in(0).bits.oldest.poke(false.B)
+      dut.io.in(2).bits.oldest.poke(false.B)
+      dut.io.in(2).bits.lastOperand.poke(false.B)
+      dut.io.chosen.expect(0.U) // all ranks equal: after primary 2, RR starts at 0
+      dut.io.in(2).valid.poke(false.B)
+      dut.io.in(0).bits.oldest.poke(true.B)
+      for (_ <- 0 until 7) {
+        dut.io.chosen.expect(0.U) // follower did not retain its old age
+        dut.clock.step()
+      }
+      assert((0 until 4).exists { _ =>
+        val served = dut.io.in(1).ready.peek().litToBoolean
+        dut.clock.step()
+        served
+      }, "the ordinary demand must progress after aging again")
+    }
+  }
+
+  it should "attribute direct, buffered and discarded prefetches and demand wait to the right port" in {
+    implicit val p: Parameters = parameters
+    test(new RegisterFile(Seq(1), Seq(1), 1, 1, 4, "vrf_port_events", prefetchPorts = Seq((0, 0))))
+      .withAnnotations(Seq(TreadleBackendAnnotation)) { dut =>
+        val read = dut.io.read(0)(0).req
+        val mask = dut.io.mask_read(0)(0).req
+        val hint = dut.io.prefetch(0)
+        for (r <- Seq(read, mask)) {
+          r.valid.poke(false.B)
+          r.bits.eg.poke(3.U)
+          r.bits.oldest.poke(false.B)
+          r.bits.lastOperand.poke(false.B)
+        }
+        dut.io.pipe_write_reqs(0).request.poke(false.B)
+        dut.io.pipe_write_reqs(0).fire.poke(false.B)
+        dut.io.pipe_writes(0).valid.poke(false.B)
+        dut.io.ll_writes(0).valid.poke(false.B)
+        hint.bits.eg.poke(3.U)
+        hint.bits.oldest.poke(false.B)
+        hint.bits.lastOperand.poke(false.B)
+        def issueHint(): Unit = {
+          hint.valid.poke(true.B)
+          dut.clock.step()
+          hint.valid.poke(false.B)
+        }
+        def consume(): Unit = {
+          read.valid.poke(true.B)
+          read.ready.expect(true.B)
+          dut.clock.step()
+          read.valid.poke(false.B)
+        }
+        issueHint()
+        consume() // consume at SRAM return
+        issueHint()
+        dut.clock.step(2)
+        consume() // consume from the buffer
+        issueHint()
+        read.bits.eg.poke(4.U)
+        read.valid.poke(true.B)
+        read.ready.expect(false.B) // replace wrong hint with a demand read
+        dut.clock.step()
+        consume()
+        mask.valid.poke(true.B)
+        mask.ready.expect(false.B)
+        dut.clock.step()
+        mask.ready.expect(true.B)
+        dut.clock.step()
+        for ((c, hinted) <- dut.io.portCounters.get.zip(Seq(1, 0))) {
+          c.returnUsed.expect(hinted.U)
+          c.bufferedUsed.expect(hinted.U)
+          c.discarded.expect(hinted.U)
+          c.demandWait.expect(1.U)
+        }
+      }
   }
 
   it should "serve a demand before an oldest prefetch and retain round-robin demand fairness" in {

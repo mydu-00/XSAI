@@ -556,16 +556,17 @@ class VectorBackend(implicit p: Parameters) extends CoreModule()(p) with HasVect
     if (vxs.io.forward.nonEmpty) {
       for (((read, memory), port) <- Seq((vxs.io.rvs1, vrf.io.vxs(i).rvs1),
         (vxs.io.rvs2, vrf.io.vxs(i).rvs2), (vxs.io.rvd, vrf.io.vxs(i).rvd)).zipWithIndex if !vxs.unusedOperands(port)) {
-        val arithmeticResult = forwarding.io.out(forwardIndex((vxs, port)))
+        val forwardReadIndex = forwardIndex((vxs, port))
+        val arithmeticResult = forwarding.io.out(forwardReadIndex)
         val result = WireInit(arithmeticResult)
         // Only ordinary FMAs need the wide load bypass for load -> square.
         if (port < 2 && vxu.descName == "fp_fma" && !vxs.reductionOnly) {
           val eg = read.req.bits.eg
           val load = vrf.io.pendingLoads(vrfBank(eg))
           val vat = vxs.io.vat
-          val intervening = forwardWriters.toSeq.map { w =>
-            w.valid && w.bits.writes(eg) && vatOlder(load.bits.vat, w.bits.vat) && vatOlder(w.bits.vat, vat)
-          }.reduce(_ || _)
+          val writer = forwarding.io.youngestWriter(forwardReadIndex)
+          val loadAge = load.bits.vat - io.vat_tail
+          val intervening = writer.valid && loadAge < writer.bits
           val operand = vxs.io.forward.get(port)
           val hit = operand.eligible && load.valid && load.bits.eg === eg &&
             vatOlder(load.bits.vat, vat) && !intervening && !arithmeticResult.valid
