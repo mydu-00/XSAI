@@ -693,22 +693,22 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   }
 
   // dtlb
-  val dtlb_ld_tlb_ld = Module(new TLBNonBlock(LduCnt + HyuCnt + 1 + MlsCnt, 2, ldtlbParams))
+  // The stream prefetcher follows the load execution ports. EVU has its own lookup
+  // and PMP port after the stream prefetcher, with the same L1 entries as scalar loads.
+  val evuLoadPort = Option.when(p(ExternalVectorKey).enable)(LdExuCnt + 1)
+  val loadTlbPorts = LdExuCnt + 1 + evuLoadPort.size
+  val dtlb_ld_tlb_ld = Module(new TLBNonBlock(loadTlbPorts, 2, ldtlbParams))
   val dtlb_st_tlb_st = Module(new TLBNonBlock(StaCnt, 1, sttlbParams))
   val dtlb_prefetch_tlb_prefetch = Module(new TLBNonBlock(2, 2, pftlbParams))
   val dtlb_ld = Seq(dtlb_ld_tlb_ld.io)
   val dtlb_st = Seq(dtlb_st_tlb_st.io)
   val dtlb_prefetch = Seq(dtlb_prefetch_tlb_prefetch.io)
-  val dtlb_evu = Option.when(p(ExternalVectorKey).enable) {
-    Module(new TLBNonBlock(1, 1, ldtlbParams)).io
-  }
   /* tlb vec && constant variable */
-  val dtlb = dtlb_ld ++ dtlb_st ++ dtlb_prefetch ++ dtlb_evu.toSeq
+  val dtlb = dtlb_ld ++ dtlb_st ++ dtlb_prefetch
   val (dtlb_ld_idx, dtlb_st_idx, dtlb_pf_idx) = (0, 1, 2)
-  val TlbSubSizeVec = Seq(LduCnt + HyuCnt + MlsCnt + 1, StaCnt, 2) ++ dtlb_evu.toSeq.map(_ => 1)
+  val TlbSubSizeVec = dtlb.map(_.requestor.size)
   val DTlbSize = TlbSubSizeVec.sum
   val TlbStartVec = TlbSubSizeVec.scanLeft(0)(_ + _).dropRight(1)
-  val TlbEndVec = TlbSubSizeVec.scanLeft(0)(_ + _).drop(1)
 
   val perfEventsDTLBld = dtlb_ld_tlb_ld.getPerfEvents.map { case (str, idx) => ("dtlb_ld_" + str, idx) }
   val perfEventsDTLBst = dtlb_st_tlb_st.getPerfEvents.map { case (str, idx) => ("dtlb_st_" + str, idx) }
@@ -730,17 +730,11 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     require(ldtlbParams.outReplace)
 
     val replace = Module(new TlbReplace(DTlbSize, ldtlbParams))
-    replace.io.apply_sep(dtlb_ld.map(_.replace) ++ dtlb_st.map(_.replace) ++
-      dtlb_prefetch.map(_.replace) ++ dtlb_evu.toSeq.map(_.replace), ptwio.resp.bits.data.s1.entry.tag)
+    replace.io.apply_sep(dtlb.map(_.replace), ptwio.resp.bits.data.s1.entry.tag)
   } else {
-    // TODO: there will be bugs in TlbReplace when outReplace enable, since the order of Hyu is not right.
     if (ldtlbParams.outReplace) {
-      val replace_ld = Module(new TlbReplace(LduCnt + 1, ldtlbParams))
+      val replace_ld = Module(new TlbReplace(loadTlbPorts, ldtlbParams))
       replace_ld.io.apply_sep(dtlb_ld.map(_.replace), ptwio.resp.bits.data.s1.entry.tag)
-    }
-    if (hytlbParams.outReplace) {
-      val replace_hy = Module(new TlbReplace(HyuCnt, hytlbParams))
-      replace_hy.io.apply_sep(dtlb_ld.map(_.replace), ptwio.resp.bits.data.s1.entry.tag)
     }
     if (sttlbParams.outReplace) {
       val replace_st = Module(new TlbReplace(StaCnt, sttlbParams))
@@ -749,12 +743,6 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     if (pftlbParams.outReplace) {
       val replace_pf = Module(new TlbReplace(2, pftlbParams))
       replace_pf.io.apply_sep(dtlb_prefetch.map(_.replace), ptwio.resp.bits.data.s1.entry.tag)
-    }
-    dtlb_evu.foreach { evu =>
-      if (ldtlbParams.outReplace) {
-        val replace_evu = Module(new TlbReplace(1, ldtlbParams))
-        replace_evu.io.apply_sep(Seq(evu.replace), ptwio.resp.bits.data.s1.entry.tag)
-      }
     }
   }
 
@@ -768,38 +756,26 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
 
   if (backendParams.debugEn){ dontTouch(tlbreplay) }
 
-  for (i <- 0 until LdExuCnt) {
-    tlbreplay(i) := dtlb_ld(0).ptw.req(i).valid && ptw_resp_next.vector(0) && ptw_resp_v &&
-      ptw_resp_next.data.hit(dtlb_ld(0).ptw.req(i).bits.vpn, tlbcsr.satp.asid, tlbcsr.vsatp.asid, tlbcsr.hgatp.vmid,
-        allType = true, ignoreAsid = true) // Maybe need not ignoreAsid here, however not a functional bug
-  }
-
-  dtlb.flatMap(a => a.ptw.req)
-    .zipWithIndex
-    .foreach{ case (tlb, i) =>
-      tlb.ready := ptwio.req(i).ready
-      ptwio.req(i).bits := tlb.bits
-    val vector_hit = if (refillBothTlb) Cat(ptw_resp_next.vector).orR
-      else if (i < TlbEndVec(dtlb_ld_idx)) Cat(ptw_resp_next.vector.slice(TlbStartVec(dtlb_ld_idx), TlbEndVec(dtlb_ld_idx))).orR
-      else if (i < TlbEndVec(dtlb_st_idx)) Cat(ptw_resp_next.vector.slice(TlbStartVec(dtlb_st_idx), TlbEndVec(dtlb_st_idx))).orR
-      else if (i < TlbEndVec(dtlb_pf_idx))   Cat(ptw_resp_next.vector.slice(TlbStartVec(dtlb_pf_idx), TlbEndVec(dtlb_pf_idx))).orR
-      else                                 ptw_resp_next.vector(i)
-    ptwio.req(i).valid := tlb.valid &&
-      !(ptw_resp_v && vector_hit &&
-        ptw_resp_next.data.hit(tlb.bits.vpn, tlbcsr.satp.asid, tlbcsr.vsatp.asid, tlbcsr.hgatp.vmid,
-          allType = true, ignoreAsid = true)) // // Maybe need not ignoreAsid here, however not a functional bug
-  }
-  dtlb.foreach(_.ptw.resp.bits := ptw_resp_next.data)
-  if (refillBothTlb) {
-    dtlb.foreach(_.ptw.resp.valid := ptw_resp_v && Cat(ptw_resp_next.vector).orR)
-  } else {
-    dtlb_ld.foreach(_.ptw.resp.valid := ptw_resp_v && Cat(ptw_resp_next.vector.slice(TlbStartVec(dtlb_ld_idx), TlbEndVec(dtlb_ld_idx))).orR)
-    dtlb_st.foreach(_.ptw.resp.valid := ptw_resp_v && Cat(ptw_resp_next.vector.slice(TlbStartVec(dtlb_st_idx), TlbEndVec(dtlb_st_idx))).orR)
-    dtlb_prefetch.foreach(_.ptw.resp.valid := ptw_resp_v && Cat(ptw_resp_next.vector.slice(TlbStartVec(dtlb_pf_idx), TlbEndVec(dtlb_pf_idx))).orR)
-    dtlb_evu.foreach(_.ptw.resp.valid := ptw_resp_v && ptw_resp_next.vector.last)
-  }
   dtlb.zipWithIndex.foreach { case (tlb, index) =>
-    tlb.ptw.resp.bits.getGpa := Cat(ptw_resp_next.getGpa.slice(TlbStartVec(index), TlbEndVec(index))).orR
+    val start = TlbStartVec(index)
+    val end = start + tlb.ptw.req.size
+    val destinations = if (refillBothTlb) ptw_resp_next.vector.toSeq else ptw_resp_next.vector.slice(start, end)
+    tlb.ptw.resp.valid := ptw_resp_v && Cat(destinations).orR
+    tlb.ptw.resp.bits := ptw_resp_next.data
+    tlb.ptw.resp.bits.getGpa := Cat(ptw_resp_next.getGpa.slice(start, end)).orR
+
+    for ((req, port) <- tlb.ptw.req.zipWithIndex) {
+      val out = ptwio.req(start + port)
+      // A simultaneous refill can satisfy this miss only in the same translation context.
+      val covered = tlb.ptw.resp.valid && req.bits.s2xlate === ptw_resp_next.data.s2xlate &&
+        ptw_resp_next.data.hit(req.bits.vpn, tlbcsr.satp.asid, tlbcsr.vsatp.asid, tlbcsr.hgatp.vmid, allType = true)
+      out.bits := req.bits
+      out.valid := req.valid && !covered
+      req.ready := out.ready
+      if (index == dtlb_ld_idx && port < LdExuCnt) {
+        tlbreplay(port) := req.valid && covered
+      }
+    }
   }
 
   val dtlbRepeater  = PTWNewFilter(ldtlbParams.fenceDelay, ptwio, ptw.io.tlb(1), sfence, tlbcsr, l2tlbParams.dfilterSize)
@@ -812,7 +788,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
   pmp.io.distribute_csr <> csrCtrl.distribute_csr
 
   val pmp_checkers = Seq.tabulate(DTlbSize) { i =>
-    Module(new PMPChecker(if (dtlb_evu.nonEmpty && i == DTlbSize - 1) 6 else 4, leaveHitMux = true))
+    Module(new PMPChecker(if (evuLoadPort.contains(i)) 6 else 4, leaveHitMux = true))
   }
   val pmp_check = pmp_checkers.map(_.io)
   for (((p, d), pmpMode) <- pmp_check.zip(dtlb_pmps).zip(dtlb_pmp_modes)) {
@@ -834,8 +810,8 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     // Drain older scalar stores before EVU can read their input or overwrite it.
     checker.io.range.req.valid := range.req.valid && io.mem_to_ooo.sbIsEmpty
     range.req.ready := checker.io.range.req.ready && io.mem_to_ooo.sbIsEmpty
-    val tlb = dtlb_evu.get.requestor.head
-    val permission = pmp_check.last.resp
+    val tlb = dtlb_ld.head.requestor(evuLoadPort.get)
+    val permission = pmp_check(evuLoadPort.get).resp
     val pipeline = Module(new EvuPreflightPipeline)
     pipeline.io.request <> checker.io.lookup.req
     checker.io.lookup.resp <> pipeline.io.response
@@ -1386,7 +1362,7 @@ class MemBlockInlinedImp(outer: MemBlockInlined) extends LazyModuleImp(outer)
     stu.io.lsq_replenish <> lsq.io.sta.storeAddrInRe(i)
     // dtlb
     stu.io.tlb          <> dtlb_st.head.requestor(i)
-    stu.io.pmp          <> pmp_check(LduCnt + HyuCnt + 1 + MlsCnt + i).resp
+    stu.io.pmp          <> pmp_check(TlbStartVec(dtlb_st_idx) + i).resp
     stu.io.sqCommitPtr     <> lsq.io.sqCommitPtr
     stu.io.sqCommitUopIdx  <> lsq.io.sqCommitUopIdx
     stu.io.sqCommitRobIdx  <> lsq.io.sqCommitRobIdx
