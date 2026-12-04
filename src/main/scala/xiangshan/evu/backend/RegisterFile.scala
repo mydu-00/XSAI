@@ -6,7 +6,7 @@ import org.chipsalliance.cde.config._
 import freechips.rocketchip.tile.{CoreBundle, CoreModule}
 import freechips.rocketchip.util._
 import xiangshan.evu.common._
-import utility.{PerfCounterOptionsKey, XSPerfLevel, XSPerfReference}
+import utility.{ParallelMax, PerfCounterOptionsKey, XSPerfLevel, XSPerfReference}
 import utility.sram.SRAMTemplate
 
 // A request accepted in cycle N returns in cycle N+1, without response backpressure.
@@ -102,8 +102,6 @@ class OldestRRArbiter(val n: Int, shareRow: Boolean = false)(implicit p: Paramet
 
   require(n > 0)
   val arb = Module(new RRArbiter(new VectorReadReq, n))
-  val hasDemand = io.in.zip(io.speculative).map { case (in, spec) => in.valid && !spec }.reduce(_ || _)
-  val eligible = io.speculative.map(spec => !hasDemand || !spec)
   for (i <- 0 until n) {
     arb.io.in(i).bits := io.in(i).bits
   }
@@ -116,15 +114,17 @@ class OldestRRArbiter(val n: Int, shareRow: Boolean = false)(implicit p: Paramet
     Cat(age(i).andR && same && !io.speculative(i),
       io.in(i).bits.oldest, io.in(i).bits.lastOperand)
   }
-  val bestRank = io.in.indices.map(i => Mux(io.in(i).valid && eligible(i), rank(i), 0.U))
-    .reduce((a, b) => Mux(a > b, a, b))
+  // One balanced maximum covers demand priority and the three rank bits.
+  val bestPriority = ParallelMax(io.in.indices.map { i =>
+    Mux(io.in(i).valid, Cat(!io.speculative(i), rank(i)), 0.U)
+  })
   for (i <- 0 until n) {
-    val selectedClass = rank(i) === bestRank
-    arb.io.in(i).valid := io.in(i).valid && eligible(i) && selectedClass
+    val selectedClass = (!bestPriority(3) || !io.speculative(i)) && rank(i) === bestPriority(2, 0)
+    arb.io.in(i).valid := io.in(i).valid && selectedClass
     // Only the primary winner advances RR. Every client that consumes its row
     // fires on the external interface and clears its own age below.
     io.in(i).ready := (if (shareRow) io.out.fire && io.in(i).bits.eg === io.out.bits.eg
-      else arb.io.in(i).ready && eligible(i) && selectedClass)
+      else arb.io.in(i).ready && selectedClass)
     when(!io.in(i).valid || io.speculative(i) || io.in(i).fire) {
       age(i) := 0.U
       tracked(i) := false.B
@@ -337,13 +337,19 @@ class RegisterFile(reads: Seq[Int], maskReads: Seq[Int], pipeWrites: Int, llWrit
   }
   io.perf := vrf.io.perf
   val operandWait = RegInit(0.U(64.W))
-  val prefetches = RegInit(0.U(64.W))
   when (collectors.map(c => c.io.client.req.valid && !c.io.client.req.ready).reduce(_ || _)) {
     operandWait := operandWait + 1.U
   }
-  prefetches := prefetches + PopCount(VecInit(collectors.map(_.io.prefetched).toSeq))
+  // Capture each accepted hint before doing any arithmetic on the bank grant.
+  val prefetchEvents = collectors.toSeq.map(c => RegNext(c.io.prefetched, false.B))
+  val groupCounts = prefetchEvents.grouped(8).map(group => PopCount(group)).toSeq
+  val recentPrefetches = VecInit(groupCounts).reduceTree(_ +& _)
+  val priorPrefetches = RegNext(recentPrefetches, 0.U)
+  val committedPrefetches = RegInit(0.U(64.W))
+  committedPrefetches := committedPrefetches + priorPrefetches
   io.perf.operandWait := operandWait
-  io.perf.prefetches := prefetches
+  // Both in-flight deltas are already accepted and visible to a same-cycle perf read.
+  io.perf.prefetches := committedPrefetches + (priorPrefetches +& recentPrefetches)
   val grantWait = RegInit(0.U(64.W))
   val responseWait = RegInit(0.U(64.W))
   val scalarForwards = RegInit(0.U(64.W))

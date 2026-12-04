@@ -23,19 +23,26 @@ class InstructionPrefetch(insns: Seq[VectorInstruction], nWriters: Int,
   })
   val next = io.next.bits
   val ctrl = new VectorDecoder(next, insns, Seq(UsesGatherUnit))
-  val aligned = VectorFastPaths.alignedSlide(next, dLen, vParams.alignedSlide)
-  val group = VectorFastPaths.singleGroupSlide(next, dLen, vParams.singleGroupSlide)
-  val directSlide = vParams.slidePrefetch.B && (aligned || group)
+  // Only these encodings can start a VS2 prefetch at a variable element index.
+  private val indexedForms = Seq(RGATHER_VX, RGATHER_VI, SLIDEUP.VX, SLIDEUP.VI, SLIDEDOWN.VX, SLIDEDOWN.VI)
+  private val hasIndexedSource = insns.exists(i => indexedForms.exists { form =>
+    i.lookup(F3).overlap(form.lookup(F3)) && i.lookup(F6).overlap(form.lookup(F6))
+  })
+  val (directSlide, sourceIndex) = if (hasIndexedSource) {
+    val aligned = VectorFastPaths.alignedSlide(next, dLen, vParams.alignedSlide)
+    val group = VectorFastPaths.singleGroupSlide(next, dLen, vParams.singleGroupSlide)
+    val slide = vParams.slidePrefetch.B && (aligned || group)
+    val scalarGather = next.funct3.isOneOf(OPIVI, OPIVX) && next.opif6 === OPIFunct6.rgather
+    val offset = Mux(next.funct3 === OPIVX, next.rs1_data, next.imm5)
+    // Only an aligned slide-down starts reading at offset; slide-up reads E0.
+    val slideFromOffset = slide && aligned && next.opif6 === OPIFunct6.slidedown
+    (slide, Mux(scalarGather || slideFromOffset, offset, 0.U))
+  } else (false.B, 0.U)
   val candidate = io.next.valid && io.accepts && next.vm && next.vstart === 0.U &&
     next.vconfig.vl =/= 0.U && !next.reduction &&
     (!ctrl.bool(UsesGatherUnit) || directSlide) && io.atTail &&
     (vParams.crossInstructionPrefetch.B || (fallback.B && !next.scalar_to_vd0 &&
       next.vconfig.vtype.vsew === 2.U && next.vconfig.vl >= (dLen / 32).U))
-  val scalarGather = next.funct3.isOneOf(OPIVI, OPIVX) && next.opif6 === OPIFunct6.rgather
-  val offset = Mux(next.funct3 === OPIVX, next.rs1_data, next.imm5)
-  // An aligned slide-up starts writing at offset, but its first source is E0.
-  val slideSource = Mux(aligned && next.opif6 === OPIFunct6.slidedown, offset, 0.U)
-  val sourceIndex = Mux(scalarGather, offset, Mux(directSlide, slideSource, 0.U))
   val enabled = Seq(next.renv1 && !next.reads_vs1_mask,
     next.renv2 && !next.reads_vs2_mask, next.renvd)
   val registers = Seq(next.rs1, next.rs2, next.rd)

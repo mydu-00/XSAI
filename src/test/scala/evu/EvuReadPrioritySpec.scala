@@ -18,6 +18,43 @@ class EvuReadPrioritySpec extends AnyFlatSpec with ChiselScalatestTester {
 
   behavior of "EVU demand-first VRF reads"
 
+  it should "count concurrent shared-row prefetches on every edge and clear in-flight counts on reset" in {
+    implicit val p: Parameters = parameters
+    val ports = for (group <- 0 until 3; port <- 0 until 5) yield (group, port)
+    test(new RegisterFile(Seq(5, 5, 5), Seq(1), 1, 1, 4, "vrf_prefetch_count", prefetchPorts = ports))
+      .withAnnotations(Seq(TreadleBackendAnnotation)) { dut =>
+        dut.io.pipe_write_reqs(0).request.poke(false.B)
+        dut.io.pipe_write_reqs(0).fire.poke(false.B)
+        dut.io.pipe_writes(0).valid.poke(false.B)
+        dut.io.ll_writes(0).valid.poke(false.B)
+        dut.io.mask_read(0)(0).req.valid.poke(false.B)
+        for (((group, port), i) <- ports.zipWithIndex) {
+          dut.io.read(group)(port).req.valid.poke(false.B)
+          val hint = dut.io.prefetch(i)
+          hint.bits.eg.poke(port.U)
+          hint.bits.oldest.poke(false.B)
+          hint.bits.lastOperand.poke(false.B)
+          hint.valid.poke((port < 4).B)
+        }
+        // Three groups share each row: count all 12 collectors on four bank accesses.
+        dut.clock.step()
+        dut.io.perf.prefetches.expect(12.U)
+        for (((_, port), i) <- ports.zipWithIndex) dut.io.prefetch(i).valid.poke((port == 4).B)
+        dut.clock.step()
+        dut.io.perf.prefetches.expect(15.U)
+        dut.io.prefetch.foreach(_.valid.poke(false.B))
+        dut.clock.step()
+        dut.io.perf.prefetches.expect(15.U)
+        dut.reset.poke(true.B)
+        dut.clock.step()
+        dut.reset.poke(false.B)
+        for (_ <- 0 until 3) {
+          dut.io.perf.prefetches.expect(0.U)
+          dut.clock.step()
+        }
+      }
+  }
+
   it should "favor a last operand without starving an ordinary demand" in {
     implicit val p: Parameters = parameters
     test(new OldestRRArbiter(2)).withAnnotations(Seq(TreadleBackendAnnotation)) { dut =>
