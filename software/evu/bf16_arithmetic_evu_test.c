@@ -11,7 +11,8 @@ static const struct { uint16_t a, b, add, mul; uint8_t fa, fm; } pairs[] = {
   {0x3f80, 0x3f80, 0x4000, 0x3f80,  0,  0},
   {0x3f80, 0x3b80, 0x3f80, 0x3b80,  1,  0},
   {0x7f7f, 0x4000, 0x7f7f, 0x7f80,  1,  5},
-  {0x0080, 0x3f7f, 0x3f7f, 0x0080,  1,  1},
+  {0x0080, 0x3f7f, 0x3f7f, 0x0080,  1,  3},
+  {0x0092, 0x3f60, 0x3f60, 0x0080,  1,  1},
   {0x0001, 0x3f00, 0x3f00, 0x0000,  1,  3},
   {0x7f81, 0x3f80, 0x7fc0, 0x7fc0, 16, 16},
   {0xff80, 0x7f80, 0x7fc0, 0xff80, 16,  0},
@@ -21,6 +22,32 @@ static const struct { uint16_t a, b, add, mul; uint8_t fa, fm; } pairs[] = {
 static void drain(void) {
   EVU_SYNC();
   __asm__ volatile ("fence rw, rw" ::: "memory");
+}
+
+static int tiny_products(void) {
+  // Isolate each result so UF from a different lane cannot mask a bad flag.
+  const uint16_t lhs[] = {0x0080, 0x0092}, rhs[] = {0x3f7f, 0x3f60};
+  const unsigned expected_flags[] = {3, 1};
+  for (unsigned i = 0; i < 2; i++) {
+    a[0] = lhs[i];
+    b[0] = rhs[i];
+    __asm__ volatile ("fence rw, rw" ::: "memory");
+    xv_setvl(1, 0x10);
+    XV_LOAD(4, a, 1);
+    XV_LOAD(5, b, 1);
+    XV_CSR_WRITE(XV_EFFLAGS, 0);
+    XV_BF16_MUL(8, 5, 4);
+    drain();
+    unsigned flags = XV_CSR_READ(XV_EFFLAGS);
+    XV_STORE(8, out, 1);
+    drain();
+    if (out[0] != 0x0080 || flags != expected_flags[i]) {
+      printf("[BF16] tiny a=%x b=%x got=%x flags=%x want_flags=%x\n",
+             (unsigned)lhs[i], (unsigned)rhs[i], (unsigned)out[0], flags, expected_flags[i]);
+      return 1;
+    }
+  }
+  return 0;
 }
 
 static int edges(void) {
@@ -67,7 +94,7 @@ static int edges(void) {
           return 1;
         }
       }
-  return 0;
+  return tiny_products();
 }
 
 // Inputs include the rotated query and the two frequency tables. Each product
@@ -142,7 +169,7 @@ __attribute__((used, noinline)) static int bf16_main(void) {
     if (round) printf("[BF16-ROI] pair=%u via_fp32=%lu native=%lu\n", round,
                       (unsigned long)elapsed[0], (unsigned long)elapsed[1]);
   }
-  printf("[BF16] PASS edge_cases=28 register_bytes=512 qwen_outputs=96\n");
+  printf("[BF16] PASS edge_cases=30 register_bytes=512 qwen_outputs=96\n");
   return 0;
 }
 

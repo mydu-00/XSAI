@@ -35,6 +35,6 @@ check_guest() {
 
 check_guest matrix_operand_evu_test '[OPERAND] PASS modes=13 register-bytes=512 errors=0'
 check_guest matrix_operand_trap_evu_test '[OPERAND-TRAP] PASS cap36=1 traps=38 expected=38 wrong_cause_or_tval=0 retired_caps=0'
-check_guest bf16_arithmetic_evu_test '[BF16] PASS edge_cases=28 register_bytes=512 qwen_outputs=96'
+check_guest bf16_arithmetic_evu_test '[BF16] PASS edge_cases=30 register_bytes=512 qwen_outputs=96'
 check_guest native_attention_evu_test '[ATTN] PASS'
 check_guest native_lm_head_evu_test '[LM-HEAD] PASS vocab=151936 token=279 terms=1024 errors=0'
