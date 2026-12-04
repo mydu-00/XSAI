@@ -56,6 +56,15 @@ in the VRF. Projection and residual calls select it at N=1..25. At the
 measured N=26..28, 32 and 128, they select CUTE when matrix use is enabled.
 Custom timing tables can opt into these rules with `XV_FP8_DECODE4_PROFILE`.
 
+For dense projections across multiple full 8x128 output tiles, call
+`xv_project_fp8_matrix_tiles` from the same header. Give it the matrix context,
+packed tile-major E4M3FN weights, per-tile per-G128 FP32 scales, private
+`xv_fp8_matrix_tile_scratch`, and separate row-major FP32 and BF16 outputs.
+It quantizes each activation group once. CUTE computes the next tile while
+EVU scales and accumulates the preceding tile using a single 4 KiB partial.
+Build `NAME=fp8_matrix_tiles_evu_test` for a self-contained exact two-group
+check with one or two output tiles and padded row strides.
+
 For a self-contained functional check, generate exact inputs, weights and
 outputs using Python's standard library, then build the selector guest:
 

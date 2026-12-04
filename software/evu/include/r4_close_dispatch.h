@@ -1,6 +1,7 @@
 #ifndef R4_CLOSE_DISPATCH_H
 #define R4_CLOSE_DISPATCH_H
 #include "evu_fp8_decode.h"
+#include "evu_fp8_matrix_tiles.h"
 #ifdef R4_CLOSE_CALIBRATION_TABLE
 #include "r4_close_profiled_routes.h"
 #else

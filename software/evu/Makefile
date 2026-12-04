@@ -15,7 +15,7 @@ DST_DIR := $(CURDIR)/build/obj/$(NAME)
 
 CUTE_FIXTURE_TESTS := cute_attention_evu_test cute_linear_evu_test cute_lm_head_evu_test \
   r4_close_projection_evu_test r4_close_raw_evu_test r4_close_select_evu_test
-ifneq ($(filter $(NAME),fp8_matrix_evu_test matrix_evu_sync_test $(CUTE_FIXTURE_TESTS)),)
+ifneq ($(filter $(NAME),fp8_matrix_evu_test fp8_matrix_tiles_evu_test matrix_evu_sync_test $(CUTE_FIXTURE_TESTS)),)
 MARCH = rv64gc_zba_zbb_zbc_zbs_zbkb_zbkc_zbkx_zknd_zkne_zknh_zkr_zksed_zksh_zkt_zames_zmasync
 OBJDUMP_FLAGS ?= --mattr=+zames,+zmasync
 endif
